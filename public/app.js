@@ -94,7 +94,19 @@ const icons = {
 const icon = (key, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
 
-const brand = () => '<div class="brand"><img src="/favicon.svg" width="32" height="32" alt=""><span class="brand-name">Khaata</span></div>';
+const logoMark = `<svg class="brand-mark" aria-hidden="true" viewBox="0 0 40 40" width="36" height="36" fill="none">
+  <rect x="6" y="6" width="25" height="31" rx="4" fill="#091d14"/>
+  <path d="M27 7.5h7a2.5 2.5 0 0 1 2.5 2.5v3.5A2.5 2.5 0 0 1 34 16h-7V7.5Z" fill="#e54830" stroke="#141714" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M27 16h8.5a2.5 2.5 0 0 1 2.5 2.5V22a2.5 2.5 0 0 1-2.5 2.5H27V16Z" fill="#f9ce3e" stroke="#141714" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M27 24.5h6.5a2.5 2.5 0 0 1 2.5 2.5v3.5a2.5 2.5 0 0 1-2.5 2.5H27v-8.5Z" fill="#9ce348" stroke="#141714" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="3.5" y="3.5" width="25.5" height="32" rx="4" fill="#faf4e4" stroke="#141714" stroke-width="2.2"/>
+  <path d="M7.5 3.5H10v32H7.5a4 4 0 0 1-4-4v-24a4 4 0 0 1 4-4Z" fill="#e54830" stroke="#141714" stroke-width="2.2"/>
+  <line x1="5.5" y1="11.5" x2="8.2" y2="11.5" stroke="#faf4e4" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="5.5" y1="19.5" x2="8.2" y2="19.5" stroke="#faf4e4" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="5.5" y1="27.5" x2="8.2" y2="27.5" stroke="#faf4e4" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M13.6 11.5h3.5v6.4l5.4-6.4h4.2l-6.1 7.2 6.5 8.8h-4.4l-4.5-6.2-1.1 1.3v4.9h-3.5v-16Z" fill="#133a29"/>
+</svg>`;
+const brand = () => `<div class="brand">${logoMark}<span class="brand-name">Khaata</span></div>`;
 const indexTag = n => `+ ${String(n + 1).padStart(2, '0')}`;
 const moneyHtml = n => money(n).replace(/(\.\d{2})$/, '<span class="dec">$1</span>');
 const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc'};
@@ -278,6 +290,8 @@ function nav(view) {
 }
 
 const logExpense = () => button('<span class="split-cta-label">Log expense</span><span class="split-cta-icon" aria-hidden="true">' + icon('plus', 16) + '</span>', 'expense', '', 'primary log-expense split-cta');
+const planCta = () => button('<span class="split-cta-label">Bucket type</span><span class="split-cta-icon" aria-hidden="true">' + icon('plus', 16) + '</span>', 'open-bucket-type', '', 'primary log-expense split-cta is-plan-cta');
+const topbarCta = () => app.view === 'plan' ? planCta() : logExpense();
 
 function render() {
   if (!app.data) return;
@@ -287,27 +301,47 @@ function render() {
   }
   if (!Object.hasOwn(views, app.view)) app.view = 'dashboard';
   const content = {dashboard: dashboardView, plan: planView, wealth: wealthView, transactions: activityView, settings: settingsView};
-  const mainNav = ['dashboard','plan','transactions','wealth'].map(nav).join('');
-  $('#app').innerHTML = `
-    <div class="shell view-${app.view}">
-      <header class="topbar">
-        <div class="topbar-inner">
-          <button type="button" class="brand-btn" data-action="nav" data-view="dashboard" aria-label="Khaata overview">
-            ${brand()}
-          </button>
-          <nav class="nav-dock" aria-label="Main navigation">${mainNav}</nav>
-          <div class="topbar-actions">
-            <button type="button" class="icon-pill ${app.view === 'settings' ? 'active' : ''}" data-action="nav" data-view="settings" aria-label="Settings" aria-current="${app.view === 'settings' ? 'page' : 'false'}" title="Settings">${icon('settings', 18)}</button>
-            <button type="button" class="icon-pill" data-action="help" aria-label="Help & guide" title="Help & guide">${icon('help', 18)}</button>
-            ${app.view === 'plan' ? '' : logExpense()}
+  const existingShell = $('.shell');
+  const existingView = existingShell && $('.view', existingShell);
+  if (existingShell && existingView) {
+    existingShell.className = `shell view-${app.view}`;
+    for (const item of $$('.nav-item', existingShell)) {
+      item.setAttribute('aria-current', item.dataset.view === app.view ? 'page' : 'false');
+    }
+    const settingsBtn = $('.icon-pill[data-view="settings"]', existingShell);
+    if (settingsBtn) {
+      settingsBtn.classList.toggle('active', app.view === 'settings');
+      settingsBtn.setAttribute('aria-current', app.view === 'settings' ? 'page' : 'false');
+    }
+    const ctaSlot = $('.topbar-cta-slot', existingShell);
+    if (ctaSlot && ctaSlot.dataset.mode !== (app.view === 'plan' ? 'plan' : 'default')) {
+      ctaSlot.dataset.mode = app.view === 'plan' ? 'plan' : 'default';
+      ctaSlot.innerHTML = topbarCta();
+    }
+    existingView.innerHTML = content[app.view]();
+  } else {
+    const mainNav = ['dashboard','plan','transactions','wealth'].map(nav).join('');
+    $('#app').innerHTML = `
+      <div class="shell view-${app.view}">
+        <header class="topbar">
+          <div class="topbar-inner">
+            <button type="button" class="brand-btn" data-action="nav" data-view="dashboard" aria-label="Khaata overview">
+              ${brand()}
+            </button>
+            <nav class="nav-dock" aria-label="Main navigation">${mainNav}</nav>
+            <div class="topbar-actions">
+              <button type="button" class="icon-pill ${app.view === 'settings' ? 'active' : ''}" data-action="nav" data-view="settings" aria-label="Settings" aria-current="${app.view === 'settings' ? 'page' : 'false'}" title="Settings">${icon('settings', 18)}</button>
+              <button type="button" class="icon-pill" data-action="help" aria-label="Help & guide" title="Help & guide">${icon('help', 18)}</button>
+              <span class="topbar-cta-slot" data-mode="${app.view === 'plan' ? 'plan' : 'default'}">${topbarCta()}</span>
+            </div>
           </div>
-        </div>
-      </header>
-      <main class="main">
-        <div class="view">${content[app.view]()}</div>
-      </main>
-      <nav class="bottom-nav" aria-label="Main">${mainNav}</nav>
-    </div>`;
+        </header>
+        <main class="main">
+          <div class="view">${content[app.view]()}</div>
+        </main>
+        <nav class="bottom-nav" aria-label="Main">${mainNav}</nav>
+      </div>`;
+  }
 
   if (app.view === 'plan') {
     const form = $('#plan-form');
@@ -863,7 +897,7 @@ function planView() {
           ${pageHead(
             'Monthly plan',
             'Decide how to split your salary.',
-            button('+ Add bucket type', 'open-bucket-type', '', 'primary small'),
+            `<span class="stage-cycle-tag">${icon('calendar', 15)}<span>${monthName(currentMonth())}</span></span>`,
             '• Salary blueprint'
           )}
 
