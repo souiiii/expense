@@ -94,7 +94,9 @@ const icons = {
 const icon = (key, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
 
-const brand = () => '<div class="brand"><img src="/favicon.svg" width="33" height="33" alt=""><span class="brand-name">Khaata</span></div>';
+const brand = () => '<div class="brand"><img src="/favicon.svg" width="32" height="32" alt=""><span class="brand-name">Khaata</span></div>';
+const indexTag = n => `+ ${String(n + 1).padStart(2, '0')}`;
+const moneyHtml = n => money(n).replace(/(\.\d{2})$/, '<span class="dec">$1</span>');
 const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc'};
 function bucketIcon(c) {
   const symbol = Object.hasOwn(symbols, c.icon) && symbols[c.icon];
@@ -194,27 +196,33 @@ function setupView() {
   return `
   <div class="setup">
     <div class="setup-art">
-      ${brand()}
-      <p class="eyebrow">A calm, local-first salary budget</p>
-      <h1>Know what is<br><em>safe to spend.</em></h1>
+      <div class="setup-top-bar">
+        ${brand()}
+        <span class="editorial-tag">(#01) Local-first salary ledger</span>
+      </div>
+      <div class="setup-headline-wrap">
+        <span class="sticker-pill is-pistachio">Envelope budget</span>
+        <h1>Know what is<br><em>safe to spend.</em></h1>
+        <span class="sticker-pill is-vermilion">Zero bank login</span>
+      </div>
       <p class="lede">Khaata divides your single bank balance into clear virtual buckets—so bills, investments, and goals are protected first, and you always know what is left for everyday life.</p>
       <div class="setup-points">
         <div>
-          <span>1</span>
+          <span>01</span>
           <div>
             <strong>Plan your bucket types &amp; buckets</strong>
             <p>Organize fixed commitments (Bills, Loans, Savings, Investments, or custom types) and split remaining salary across everyday spending with self-adjusting sliders.</p>
           </div>
         </div>
         <div>
-          <span>2</span>
+          <span>02</span>
           <div>
             <strong>Fund the month on payday</strong>
             <p>Pour your bank balance into your buckets with one click. Bills and essentials get covered first.</p>
           </div>
         </div>
         <div>
-          <span>3</span>
+          <span>03</span>
           <div>
             <strong>Spend &amp; adjust freely</strong>
             <p>Log expenses as money leaves your bank, or move money between buckets anytime without touching your bank total.</p>
@@ -223,25 +231,29 @@ function setupView() {
       </div>
       <p class="fine">Local storage with optional cloud sync · No bank login required</p>
     </div>
-    <div class="setup-card">
-      <div class="step-pill">Step 1 of 2 · Basics</div>
-      <h2>Let’s set up your khaata</h2>
-      <p class="hint">Enter your typical monthly salary and what is currently in your bank account. On the next screen, you’ll customize your bucket types and buckets.</p>
-      <form data-form="setup" novalidate>
-        ${amountField('Expected monthly take-home salary', 'income', '', true, 'e.g. 100000')}
-        ${amountField('Current bank balance right now', 'balance', '', true, 'e.g. 85000')}
-        <label class="field">
-          <span>Starting date</span>
-          <input name="openingDate" type="date" value="${today()}" max="${today()}" required>
-        </label>
-        <div class="setup-note">
-          <strong>Starting mid-month?</strong>
-          <p>Your current bank balance already reflects earlier transactions. On the next screen, you can mark any bills you’ve already paid this cycle so they aren’t counted twice.</p>
+    <div class="setup-sheet">
+      <div class="setup-card">
+        <div class="folder-tab-row">
+          <div class="step-pill">Step 1 of 2 · Basics</div>
         </div>
-        <button class="btn primary wide" type="submit">Continue to monthly plan →</button>
-      </form>
-      <div class="setup-alt">
-        ${button('Or explore with sample data first', 'demo', '', 'ghost small')}
+        <h2>Let’s set up your khaata</h2>
+        <p class="hint">Enter your typical monthly salary and what is currently in your bank account. On the next screen, you’ll customize your bucket types and buckets.</p>
+        <form data-form="setup" novalidate>
+          ${amountField('Expected monthly take-home salary', 'income', '', true, 'e.g. 100000')}
+          ${amountField('Current bank balance right now', 'balance', '', true, 'e.g. 85000')}
+          <label class="field">
+            <span>Starting date</span>
+            <input name="openingDate" type="date" value="${today()}" max="${today()}" required>
+          </label>
+          <div class="setup-note">
+            <strong>Starting mid-month?</strong>
+            <p>Your current bank balance already reflects earlier transactions. On the next screen, you can mark any bills you’ve already paid this cycle so they aren’t counted twice.</p>
+          </div>
+          <button class="btn primary wide" type="submit">Continue to monthly plan →</button>
+        </form>
+        <div class="setup-alt">
+          ${button('Or explore with sample data first', 'demo', '', 'ghost small')}
+        </div>
       </div>
     </div>
   </div>`;
@@ -265,7 +277,7 @@ function nav(view) {
     ${icon(key,20)}<span>${label}</span></button>`;
 }
 
-const logExpense = () => button(icon('plus') + 'Log expense', 'expense', '', 'primary log-expense');
+const logExpense = () => button('<span class="split-cta-label">Log expense</span><span class="split-cta-icon" aria-hidden="true">' + icon('plus', 16) + '</span>', 'expense', '', 'primary log-expense split-cta');
 
 function render() {
   if (!app.data) return;
@@ -277,23 +289,21 @@ function render() {
   const content = {dashboard: dashboardView, plan: planView, wealth: wealthView, transactions: activityView, settings: settingsView};
   const mainNav = ['dashboard','plan','transactions','wealth'].map(nav).join('');
   $('#app').innerHTML = `
-    <div class="shell">
-      <aside class="sidebar">
-        ${brand()}
-        <nav class="nav" aria-label="Main navigation">${mainNav}</nav>
-        <div class="sidebar-foot">
-          ${nav('settings')}
-          ${button(icon('help',20) + 'Help & guide', 'help', '', 'nav-item')}
-        </div>
-      </aside>
-      <main class="main">
-        <header class="mobile-head">
-          ${brand()}
-          <div class="row">
-            ${button(icon('settings',20), 'nav', 'data-view="settings" aria-label="Settings"', 'plain')}
+    <div class="shell view-${app.view}">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <button type="button" class="brand-btn" data-action="nav" data-view="dashboard" aria-label="Khaata overview">
+            ${brand()}
+          </button>
+          <nav class="nav-dock" aria-label="Main navigation">${mainNav}</nav>
+          <div class="topbar-actions">
+            <button type="button" class="icon-pill ${app.view === 'settings' ? 'active' : ''}" data-action="nav" data-view="settings" aria-label="Settings" aria-current="${app.view === 'settings' ? 'page' : 'false'}" title="Settings">${icon('settings', 18)}</button>
+            <button type="button" class="icon-pill" data-action="help" aria-label="Help & guide" title="Help & guide">${icon('help', 18)}</button>
             ${app.view === 'plan' ? '' : logExpense()}
           </div>
-        </header>
+        </div>
+      </header>
+      <main class="main">
         <div class="view">${content[app.view]()}</div>
       </main>
       <nav class="bottom-nav" aria-label="Main">${mainNav}</nav>
@@ -307,10 +317,14 @@ function render() {
   if (app.view === 'transactions') filterActivity();
 }
 
-function pageHead(title, sub = '', rightContent = '') {
+function pageHead(title, sub = '', rightContent = '', kicker = '') {
   return `
     <header class="page-head">
-      <div><h1>${title}</h1>${sub ? `<p class="panel-sub">${esc(sub)}</p>` : ''}</div>
+      <div class="page-head-title">
+        ${kicker ? `<span class="page-kicker">${esc(kicker)}</span>` : ''}
+        <h1>${title}</h1>
+        ${sub ? `<p class="panel-sub">${esc(sub)}</p>` : ''}
+      </div>
       ${rightContent ? `<div class="page-head-actions">${rightContent}</div>` : ''}
     </header>`;
 }
@@ -362,16 +376,19 @@ function guide() {
   const value = money(waiting ? s.dailyBudgetPaise : current ? s.dailyPaise : s.safeToSpendPaise);
   const day = s.daysToPayday === 1 ? 'day' : 'days';
   return `<section class="guide">
-    <div class="row">${waiting ? 'Everyday money left' : current ? 'Daily spending guide' : historical() ? 'Safe to spend at cycle end' : 'Reserved for spending'}
-      ${button(icon('help',17), 'explain-guide', 'aria-label="How is this calculated?"', 'plain')}</div>
-    <h2 class="balance">${value.replace(/(\.\d{2})$/, '<span>$1</span>')}${current && !waiting ? '<em> / day</em>' : ''}</h2>
-    <div class="row">${icon('calendar',16)}${waiting ? 'Daily guide paused until salary arrives' : current
-      ? `${money(s.dailyBudgetPaise)} over ${s.daysToPayday} ${day} to payday`
-      : monthName(app.period)}</div>
-    <div class="guide-foot">
-      <div><small>${current ? 'Safe to spend' : 'Everyday budget'}</small><strong>${money(current ? s.safeToSpendPaise : s.dailyBudgetPaise)}</strong></div>
-      <div><small>Planned purchases</small><strong>${money(s.purchaseReservePaise)}</strong></div>
+    <div class="guide-top">
+      <div class="row guide-label"><span class="live-dot" aria-hidden="true"></span>${waiting ? 'Everyday money left' : current ? 'Daily spending guide' : historical() ? 'Safe to spend at cycle end' : 'Reserved for spending'}
+        ${button(icon('help',16), 'explain-guide', 'aria-label="How is this calculated?"', 'plain guide-info')}</div>
+      <div class="guide-cycle-pill">${icon('calendar',14)}<span>${waiting ? 'Daily guide paused until salary arrives' : current
+        ? `${money(s.dailyBudgetPaise)} over ${s.daysToPayday} ${day} to payday`
+        : monthName(app.period)}</span></div>
     </div>
+    <h2 class="balance">${value.replace(/(\.\d{2})$/, '<span>$1</span>')}${current && !waiting ? '<em> / day</em>' : ''}</h2>
+    <div class="guide-foot">
+      <div class="guide-metric"><small>${current ? 'Safe to spend' : 'Everyday budget'}</small><strong>${money(current ? s.safeToSpendPaise : s.dailyBudgetPaise)}</strong></div>
+      <div class="guide-metric"><small>Planned purchases</small><strong>${money(s.purchaseReservePaise)}</strong></div>
+    </div>
+    <div class="guide-ruler" aria-hidden="true"></div>
   </section>`;
 }
 
@@ -421,48 +438,73 @@ function cashCard() {
   const future = d.safety.futureReservedPaise;
   const fixed = balance('bill') + balance('loan');
   const investments = balance('investment');
+  const canFund = !historical() && app.data.settings.planConfirmed !== false && (!d.allocation || d.allocation.remainingPaise > 0);
   const parts = [
-    {label:'Spending buckets', amount:spending, color:'#287c60'},
-    {label:'Cash savings', amount:savings, color:'#87b69c'},
-    {label:'Bills & EMIs', amount:fixed, color:'#e6b77d'},
-    {label:'Cash for investments', amount:investments, color:'#7b92be'},
-    {label:'Next cycle', amount:future, color:'#8d82bd'},
-    {label:'Unassigned', amount:d.unallocatedPaise, color:'#7897bf'}
+    {label:'Spending buckets', amount:spending, color:'#133a29'},
+    {label:'Cash savings', amount:savings, color:'#5ea83a'},
+    {label:'Bills & EMIs', amount:fixed, color:'#f9ce3e'},
+    {label:'Cash for investments', amount:investments, color:'#e54830'},
+    {label:'Next cycle', amount:future, color:'#361b1a'},
+    {label:'Unassigned', amount:d.unallocatedPaise, color:'#9b927f'}
   ].filter((p,j) => j < 3 || p.amount);
   return `<section class="panel cash">
-    <div class="between"><span class="row">${icon('bank')} Bank balance</span>${link('Match bank','reconcile','','right')}</div>
-    <h2>${money(d.bankBalancePaise)}</h2>
-    ${parts.reduce((n,p) => n + p.amount, 0) === d.bankBalancePaise ? breakdown(parts) : ''}
-    ${parts.map(p => `<div class="between stat"><span class="row"><i style="background:${p.color}"></i>${p.label}</span>
-      <strong class="${p.amount < 0 ? 'negative' : ''}">${money(p.amount)}</strong></div>`).join('')}
-    <div class="row cash-actions">${button(icon('plus')+'Income','income')}${button(icon('activity')+'Move','move')}</div>
+    <div class="dossier-tabs">
+      <span class="dossier-tab is-active">${icon('bank', 14)} Bank balance</span>
+      ${button('Match bank', 'reconcile', '', 'pill-action')}
+    </div>
+    <div class="cash-body">
+      <h2 class="cash-figure">${moneyHtml(d.bankBalancePaise)}</h2>
+      ${parts.reduce((n,p) => n + p.amount, 0) === d.bankBalancePaise ? breakdown(parts) : ''}
+      <div class="cash-stats">
+        ${parts.map(p => `<div class="between stat"><span class="row"><i style="background:${p.color}"></i>${p.label}</span>
+          <strong class="${p.amount < 0 ? 'negative' : ''}">${money(p.amount)}</strong></div>`).join('')}
+      </div>
+      <div class="cash-actions">
+        <button type="button" class="action-tile" data-action="expense">${icon('up', 18)}<span>Expense</span></button>
+        <button type="button" class="action-tile" data-action="income">${icon('in', 18)}<span>Income</span></button>
+        <button type="button" class="action-tile" data-action="move">${icon('activity', 18)}<span>Move</span></button>
+        ${canFund
+          ? `<button type="button" class="action-tile is-accent" data-action="fund">${icon('plus', 18)}<span>${d.allocation ? 'Top up' : 'Fund'}</span></button>`
+          : `<button type="button" class="action-tile" data-action="reconcile">${icon('bank', 18)}<span>Match</span></button>`}
+      </div>
+    </div>
   </section>`;
 }
 
-function spendingCard(c, target) {
+function spendingCard(c, target, idx = 0) {
   const spent = Math.max(0, app.data.derived.summary.spentByCategory[c.id] || 0);
   const over = c.balancePaise < 0;
   const pool = Math.max(target, c.balancePaise + spent);
   const pct = pool ? Math.max(0, c.balancePaise / pool * 100) : 0;
   const id = esc(c.id);
   const planned = !(c.includeInDailyGuide ?? !c.rollover);
-  return `<div class="bucket-row">
-    <button class="bucket-main" data-action="bucket" data-id="${id}">
-      ${bucketIcon(c)}
-      <span class="bucket-copy">
-        <span class="between"><strong>${esc(c.name)}</strong>
-          <strong class="${over ? 'negative' : ''}">${money(Math.abs(c.balancePaise))} <small>${over ? 'over' : 'left'}</small></strong></span>
-        <span class="bar"><span style="width:${pct}%;background:${esc(c.color)}"></span></span>
-        <small class="between"><span>${money(spent)} spent</span>
-          <span>${planned ? 'Planned · ' : ''}${target ? money(target) + ' budget' : 'No target'}</span></small>
-      </span>
+  const tint = /^#[a-f0-9]{6}$/i.test(c.color) ? c.color : '#133a29';
+  const statusTag = over ? 'Over budget' : planned ? 'Planned' : pool ? `${Math.round(pct)}% left` : 'Open';
+  return `<article class="envelope-card ${over ? 'is-over' : ''} ${planned ? 'is-planned' : ''}" style="--tint:${tint}">
+    <div class="envelope-tab-bar">
+      <span class="envelope-tab"><em>${indexTag(idx)}</em><span>${statusTag}</span></span>
+      ${over ? button('Cover','move',`data-to="${id}"`,'danger small envelope-cta') :
+        button(icon('plus', 16), 'expense', `data-id="${id}" aria-label="Add ${esc(c.name)} expense"`, 'round envelope-plus')}
+    </div>
+    <button type="button" class="envelope-main" data-action="bucket" data-id="${id}">
+      <div class="envelope-head">
+        ${bucketIcon(c)}
+        <strong class="envelope-name">${esc(c.name)}</strong>
+      </div>
+      <div class="envelope-balance">
+        <strong class="${over ? 'negative' : ''}">${money(Math.abs(c.balancePaise))}</strong>
+        <small>${over ? 'over' : 'left'}</small>
+      </div>
+      <span class="bar envelope-bar"><span style="width:${over ? 100 : pct}%;background:${over ? 'var(--vermilion)' : tint}"></span></span>
+      <div class="envelope-meta">
+        <span>${money(spent)} spent</span>
+        <span>${target ? money(target) + ' budget' : 'No target'}</span>
+      </div>
     </button>
-    ${over ? button('Cover','move',`data-to="${id}"`,'danger small') :
-      button(icon('plus'), 'expense', `data-id="${id}" aria-label="Add ${esc(c.name)} expense"`, 'round')}
-  </div>`;
+  </article>`;
 }
 
-function commitmentRow(item) {
+function commitmentRow(item, idx = 0) {
   const c = cat(item.categoryId);
   const id = esc(c.id);
   const isBill = ['bill','loan'].includes(item.type);
@@ -474,16 +516,17 @@ function commitmentRow(item) {
   if (pending && item.dueDate) details.push('Due ' + shortDate(item.dueDate));
   if (item.overduePaise) details.push(money(item.overduePaise) + ' overdue from earlier cycles');
   if (pending && item.paidPaise > 0) details.push(money(item.paidPaise) + ' of ' + money(item.targetPaise) + ' complete');
-  return `<div class="bucket-row commitment">
+  return `<div class="bucket-row commitment ${item.overduePaise ? 'is-overdue' : ''} ${pending ? 'is-pending' : 'is-settled'}" data-kind="${esc(item.type)}">
     <button class="bucket-main" data-action="bucket" data-id="${id}">
+      <span class="band-index" aria-hidden="true">${indexTag(idx)}</span>
       ${bucketIcon(c)}
       <span class="bucket-copy">
         <span class="between"><strong>${esc(c.name)}</strong>
-          <strong>${pending ? money(item.remainingPaise) + ' left' : status}</strong></span>
+          <strong class="commitment-amount">${pending ? money(item.remainingPaise) + ' left' : status}</strong></span>
         <small class="${item.overduePaise ? 'negative' : ''}">${esc(details.join(' · '))}</small>
       </span>
     </button>
-    ${pending ? button(action,'expense',`data-id="${id}"`,'small ghost') : link('Details','bucket',`data-id="${id}"`,'right')}
+    ${pending ? button(action,'expense',`data-id="${id}"`,'small ghost commitment-action') : link('Details','bucket',`data-id="${id}"`,'right')}
   </div>`;
 }
 
@@ -495,9 +538,15 @@ function commitmentsView() {
   const filter = types.find(bt => bt.id === app.typeFilter);
   const filtered = filter ? items.filter(i => catBucketTypeId(cat(i.categoryId)) === filter.id) : items;
   const filterButton = (id,label,selected) => button(esc(label),'filter-type',`data-id="${esc(id)}" aria-pressed="${selected}"`,`type-chip ${selected ? 'active' : ''}`);
-  return `<section class="panel obligations">
-    <div class="between"><h2 tabindex="-1" id="bills-heading">Bills & goals</h2>${toView('Monthly plan','plan')}</div>
-    <div class="pending-items">${pending.length ? pending.map(commitmentRow).join('') : '<p class="hint">No payments or goals outstanding this cycle.</p>'}</div>
+  return `<section class="obligations">
+    <div class="section-masthead">
+      <div>
+        <span class="section-kicker">• 02 / Fixed commitments</span>
+        <h2 tabindex="-1" id="bills-heading">Bills &amp; goals</h2>
+      </div>
+      ${toView('Monthly plan','plan')}
+    </div>
+    <div class="pending-items">${pending.length ? pending.map((item, idx) => commitmentRow(item, idx)).join('') : '<p class="empty-strip">All clear — no payments or goals outstanding this cycle.</p>'}</div>
     <details class="all-buckets" ${app.showCommitments ? 'open' : ''}>
       <summary>All commitments (${items.length})</summary>
       <div class="type-filter-bar">
@@ -505,8 +554,12 @@ function commitmentsView() {
         ${types.map(bt => filterButton(bt.id,bt.name,bt === filter)).join('')}
         ${button('+ New type','open-bucket-type','data-kind="fixed"','type-chip')}
       </div>
-      ${filtered.map(commitmentRow).join('') || '<p>No buckets in this group yet.</p>'}
-      ${button('+ Add bucket','quick-add-bucket',filter ? `data-type="${esc(filter.id)}"` : '', 'plain')}
+      <div class="commitment-stack">
+        ${filtered.map((item, idx) => commitmentRow(item, idx)).join('') || '<p class="empty-strip">No buckets in this group yet.</p>'}
+      </div>
+      <div class="commitments-foot">
+        ${button('+ Add bucket','quick-add-bucket',filter ? `data-type="${esc(filter.id)}"` : '', 'plain')}
+      </div>
     </details>
   </section>`;
 }
@@ -522,10 +575,18 @@ function wealthTotals() {
 function wealthCard() {
   const w = wealthTotals();
   return `<section class="panel wealth-card">
-    <div class="between"><h2>Wealth</h2>${toView('View details','wealth')}</div>
-    <div class="between stat"><span class="row">${icon('shield')}Savings</span><strong>${money(w.savings)}</strong></div>
-    <div class="between stat"><span class="row">${icon('trend')}Investments</span><strong>${money(w.invested)}</strong></div>
-    ${!w.complete ? '<small>Estimate only. Some investment values are missing or out of date.</small>' : ''}
+    <div class="between wealth-card-head">
+      <div>
+        <span class="section-kicker">• Net reserves</span>
+        <h2>Wealth</h2>
+      </div>
+      ${toView('View details','wealth')}
+    </div>
+    <div class="wealth-mini-grid">
+      <div class="wealth-mini-tile"><span class="row">${icon('shield', 16)}Savings</span><strong>${money(w.savings)}</strong></div>
+      <div class="wealth-mini-tile"><span class="row">${icon('trend', 16)}Investments</span><strong>${money(w.invested)}</strong></div>
+    </div>
+    ${!w.complete ? '<small class="wealth-note">Estimate only. Some investment values are missing or out of date.</small>' : ''}
   </section>`;
 }
 
@@ -534,27 +595,44 @@ function dashboardView() {
   const targets = new Map((d.allocation?.items || d.plan.items).filter(i => i.reason !== 'surplus').map(i => [i.categoryId,i.targetPaise]));
   const spending = active().filter(c => type(c) === 'spending');
   const canFund = !historical() && app.data.settings.planConfirmed !== false && (!d.allocation || d.allocation.remainingPaise > 0);
-  return `${pageHead('Overview', '', monthPicker() + logExpense())}
-    ${notice()}
-    <div class="overview-grid">
-      ${guide()}
-      ${cashCard()}
-      <section class="panel spending">
-        <div class="between"><h2>Spending buckets</h2>${link('Move money','move','','activity')}</div>
-        ${d.safety.billGapPaise > 0 ? `<p class="hint">Bills and EMIs need ${money(d.safety.billGapPaise)} more. ${button('Review bills', 'review-bills', '', 'plain')}</p>` : ''}
-        ${spending.map(c => spendingCard(c, targets.get(c.id) || 0)).join('') || '<p class="empty">Add a bucket for everyday spending.</p>'}
-        <div class="between bucket-tools">
-          ${button('+ Add bucket','quick-add-bucket','data-type="spending"','plain')}
-          <small>${money(d.summary.grossSpentPaise)} spent incl. bills</small>
+  return `
+    <div class="hero-stage">
+      <div class="stage-inner">
+        ${pageHead('Overview', '', monthPicker(), '• Salary ledger')}
+        ${notice()}
+        <div class="hero-diptych">
+          ${guide()}
+          ${cashCard()}
+        </div>
+      </div>
+    </div>
+    <div class="overview-body">
+      <section class="spending">
+        <div class="section-masthead">
+          <div>
+            <span class="section-kicker">• 01 / Everyday envelopes</span>
+            <h2>Spending buckets</h2>
+          </div>
+          <div class="section-masthead-actions">
+            <small class="spent-pill">${money(d.summary.grossSpentPaise)} spent incl. bills</small>
+            ${link('Move money','move','','activity')}
+            ${button('+ Add bucket','quick-add-bucket','data-type="spending"','small ghost')}
+          </div>
+        </div>
+        ${d.safety.billGapPaise > 0 ? `<p class="hint bill-gap-note">Bills and EMIs need ${money(d.safety.billGapPaise)} more. ${button('Review bills', 'review-bills', '', 'plain')}</p>` : ''}
+        <div class="spending-grid">
+          ${spending.map((c, idx) => spendingCard(c, targets.get(c.id) || 0, idx)).join('') || '<p class="empty empty-wide">Add a bucket for everyday spending.</p>'}
         </div>
       </section>
-      <div class="side-stack">
-        ${readyCash()}
-        ${recentActivity()}
-        ${wealthCard()}
-        ${canFund && d.unallocatedPaise <= 0 ? button(d.allocation ? 'Review top-up' : 'Review funding', 'fund') : ''}
+      <div class="overview-spread">
+        ${commitmentsView()}
+        <div class="side-stack">
+          ${readyCash()}
+          ${wealthCard()}
+          ${recentActivity()}
+          ${canFund && d.unallocatedPaise <= 0 ? button(d.allocation ? 'Review top-up' : 'Review funding', 'fund', '', 'ghost wide') : ''}
+        </div>
       </div>
-      ${commitmentsView()}
     </div>`;
 }
 
@@ -565,43 +643,61 @@ function wealthView() {
   const gain = d.investmentTotals.gainPaise;
   const share = w.total > 0 ? w.invested / w.total * 100 : 0;
   const savingType = bucketTypes().find(bt => bt.behavior === 'saving')?.id || 'saving';
-  return `${pageHead('Savings & investments', '', monthPicker())}
-    ${app.period !== currentMonth() ? button('Back to this cycle', 'this-month', '', 'plain') : ''}
-    ${readyCash()}
-    <div class="wealth-grid">
-      <section class="panel holdings">
-        <h2>Combined value${w.complete ? '' : ' · estimate'}</h2>
-        <div class="holdings-main">
-          <div class="ring" style="--portion:${share}%;${w.total ? '' : 'background:var(--line)'}"><strong>${money(w.total)}</strong></div>
-          <div>
-            <div class="row"><i style="background:var(--green)"></i>Investments</div>
-            <strong>${money(w.invested)}</strong>
-            <div class="row"><i style="background:#9ccbb8"></i>Savings</div>
-            <strong>${money(w.savings)}</strong>
-          </div>
-        </div>
-        <div class="between stat"><span>${d.investmentTotals.gainComplete ? 'Investment gain / loss' : 'Known gain / loss'}</span>
-          <strong class="${gain < 0 ? 'negative' : 'positive'}">${gain == null ? '—' : (gain > 0 ? '+' : '') + money(gain)}</strong></div>
-        ${!w.complete ? '<small>Includes last known values or recorded costs where available. Some holdings may be missing.</small>' : ''}
-      </section>
-      <section class="panel">
-        <div class="between"><h2>Savings goals</h2>${button('+ Add goal','quick-add-bucket',`data-type="${esc(savingType)}"`,'plain')}</div>
-        ${savings.map(c => {
-          const external = c.externalSavedPaise ?? c.openingSavedPaise ?? 0;
-          const saved = Math.max(0,c.balancePaise) + external;
-          const target = d.commitments.find(i => i.categoryId === c.id);
-          return `<div class="bucket-row"><button class="bucket-main" data-action="bucket" data-id="${esc(c.id)}">
-            ${bucketIcon(c)}<span class="bucket-copy">
-              <span class="between"><strong>${esc(c.name)}</strong><strong>${money(saved)}</strong></span>
-              <small>${money(c.balancePaise)} in bank · ${money(external)} outside</small>
-              ${target?.targetPaise ? `<span class="bar"><span style="width:${100 * Math.max(0,target.status === 'at-goal' ? 1 : target.progress)}%"></span></span>
-                <small>${target.status === 'at-goal' ? 'Goal reached' : money(target.paidPaise) + ' of ' + money(target.targetPaise) + ' this cycle'}</small>` : ''}
-            </span>${icon('right')}</button></div>`;
-        }).join('') || '<p class="hint">Add a savings bucket to track your progress.</p>'}
-        ${toView('Manage monthly plan','plan')}
-      </section>
+  return `
+    <div class="page-stage">
+      <div class="stage-inner">
+        ${pageHead('Savings & investments', '', monthPicker(), '• Portfolio & reserves')}
+        ${app.period !== currentMonth() ? button('Back to this cycle', 'this-month', '', 'plain stage-back') : ''}
+      </div>
     </div>
-    ${investmentView()}`;
+    <div class="page-body">
+      ${readyCash()}
+      <div class="wealth-grid">
+        <section class="panel holdings">
+          <span class="section-kicker">• Combined net worth</span>
+          <h2>Combined value${w.complete ? '' : ' · estimate'}</h2>
+          <div class="holdings-main">
+            <div class="ring" style="--portion:${share}%;${w.total ? '' : 'background:rgba(251,245,230,0.2)'}"><strong>${moneyHtml(w.total)}</strong></div>
+            <div class="holdings-legend">
+              <div class="holdings-item">
+                <div class="row"><i style="background:var(--marigold)"></i>Investments</div>
+                <strong>${money(w.invested)}</strong>
+              </div>
+              <div class="holdings-item">
+                <div class="row"><i style="background:var(--pistachio)"></i>Savings</div>
+                <strong>${money(w.savings)}</strong>
+              </div>
+            </div>
+          </div>
+          <div class="between stat"><span>${d.investmentTotals.gainComplete ? 'Investment gain / loss' : 'Known gain / loss'}</span>
+            <strong class="${gain < 0 ? 'negative' : 'positive'}">${gain == null ? '—' : (gain > 0 ? '+' : '') + money(gain)}</strong></div>
+          ${!w.complete ? '<small>Includes last known values or recorded costs where available. Some holdings may be missing.</small>' : ''}
+        </section>
+        <section class="panel savings-dossier">
+          <div class="between">
+            <div>
+              <span class="section-kicker">• Bank &amp; external</span>
+              <h2>Savings goals</h2>
+            </div>
+            ${button('+ Add goal','quick-add-bucket',`data-type="${esc(savingType)}"`,'plain')}
+          </div>
+          ${savings.map(c => {
+            const external = c.externalSavedPaise ?? c.openingSavedPaise ?? 0;
+            const saved = Math.max(0,c.balancePaise) + external;
+            const target = d.commitments.find(i => i.categoryId === c.id);
+            return `<div class="bucket-row"><button class="bucket-main" data-action="bucket" data-id="${esc(c.id)}">
+              ${bucketIcon(c)}<span class="bucket-copy">
+                <span class="between"><strong>${esc(c.name)}</strong><strong>${money(saved)}</strong></span>
+                <small>${money(c.balancePaise)} in bank · ${money(external)} outside</small>
+                ${target?.targetPaise ? `<span class="bar"><span style="width:${100 * Math.max(0,target.status === 'at-goal' ? 1 : target.progress)}%"></span></span>
+                  <small>${target.status === 'at-goal' ? 'Goal reached' : money(target.paidPaise) + ' of ' + money(target.targetPaise) + ' this cycle'}</small>` : ''}
+              </span>${icon('right')}</button></div>`;
+          }).join('') || '<p class="hint">Add a savings bucket to track your progress.</p>'}
+          <div class="dossier-foot">${toView('Manage monthly plan','plan')}</div>
+        </section>
+      </div>
+      ${investmentView()}
+    </div>`;
 }
 
 function investmentView() {
@@ -638,7 +734,7 @@ function investmentView() {
             <span>Total invested (put in)</span>
             <strong>${money(totalInvested)}</strong>
           </div>
-          <div>
+          <div class="is-highlight">
             <span>${portfolio.worthComplete ? 'Portfolio market worth' : 'Portfolio value · incomplete'}</span>
             <strong>${money(totalWorth)}</strong>
           </div>
@@ -704,7 +800,13 @@ function recentActivity() {
 
   return `
     <section class="panel recent-panel">
-      <div class="between"><h2>Recent activity</h2>${toView('View all','transactions')}</div>
+      <div class="between recent-head">
+        <div>
+          <span class="section-kicker">• 03 / Journal</span>
+          <h2>Recent activity</h2>
+        </div>
+        ${toView('View all','transactions')}
+      </div>
       ${rows.length
         ? `<div class="recent-list">
             ${rows.map(t => {
@@ -713,7 +815,7 @@ function recentActivity() {
               const tag = t.startsCycle ? 'Salary · cycle start' : t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (incoming ? 'Withdrawal' : 'Transfer out') : (incoming ? 'Refund' : 'Expense');
               return `
                 <button class="recent-row" type="button" data-action="edit" data-id="${t.id}">
-                  ${c ? bucketIcon(c) : icon(incoming ? 'in' : 'up')}
+                  ${c ? bucketIcon(c) : `<span class="bucket-icon ${incoming ? 'is-in' : 'is-out'}" aria-hidden="true">${icon(incoming ? 'in' : 'up', 18)}</span>`}
                   <span class="recent-main">
                     <strong>${esc(t.description)}</strong>
                     <small>${shortDate(t.date)} · ${esc(c?.name || tag)}</small>
@@ -755,169 +857,177 @@ function planView() {
   const flexTypes = allTypes.filter(bt => bt.kind === 'flex');
 
   return `
-    ${pageHead(
-      'Monthly plan',
-      'Decide how to split your salary.',
-      button('+ Add bucket type', 'open-bucket-type', '', 'primary small')
-    )}
-
-    ${s.planConfirmed === false ? `
-      <div class="notice warn flow-banner">
-        <div class="notice-copy">
-          <span class="step-pill">Step 1 of 2 · Customize your plan</span>
-          <strong>Make this cyclely plan yours, then click Save plan.</strong>
-          <p>Adjust your expected salary and bucket amounts below. You can add multiple buckets under any Bucket Type (like Investments or Bills), configure Bucket Type rules, and drag the self-adjusting spending sliders.</p>
-        </div>
-      </div>` : ''}
-
-    <p class="hint plan-hint">Changes apply the next time you fund a cycle. New bills start when due. To adjust this cycle’s bill, open it in Overview.</p>
     <form data-form="plan" id="plan-form" novalidate>
-      ${s.paydayCycles ? `<p class="hint plan-hint">Choose Salary received under Income to start each cycle. Your usual payday sets the daily guide. Your current cycle runs ${monthName(currentMonth())}. Shorter months use their last day. Changes apply from the next unfunded payday.</p>` : ''}
-      <div class="plan-controls">
-        ${amountField('Expected monthly take-home salary', 'income', rupees(s.monthlyIncomePaise))}
-        <label class="field">
-          <span>Usual payday (day of month)</span>
-          <input name="payday" type="number" min="1" max="31" step="1" value="${s.paydayDay}" required>
-        </label>
-        <div class="plan-control-note">
-          <span class="eyebrow">How the plan works</span>
-          <strong>Salary − fixed amounts = spending budget</strong>
-          <small>Changing a spending share adjusts the unlocked buckets to keep the total at 100%.</small>
+      <div class="page-stage plan-stage">
+        <div class="stage-inner">
+          ${pageHead(
+            'Monthly plan',
+            'Decide how to split your salary.',
+            button('+ Add bucket type', 'open-bucket-type', '', 'primary small'),
+            '• Salary blueprint'
+          )}
+
+          ${s.planConfirmed === false ? `
+            <div class="notice warn flow-banner">
+              <div class="notice-copy">
+                <span class="step-pill">Step 1 of 2 · Customize your plan</span>
+                <strong>Make this cyclely plan yours, then click Save plan.</strong>
+                <p>Adjust your expected salary and bucket amounts below. You can add multiple buckets under any Bucket Type (like Investments or Bills), configure Bucket Type rules, and drag the self-adjusting spending sliders.</p>
+              </div>
+            </div>` : ''}
+
+          <div class="plan-controls">
+            ${amountField('Expected monthly take-home salary', 'income', rupees(s.monthlyIncomePaise))}
+            <label class="field">
+              <span>Usual payday (day of month)</span>
+              <input name="payday" type="number" min="1" max="31" step="1" value="${s.paydayDay}" required>
+            </label>
+            <div class="plan-control-note">
+              <span class="eyebrow">How the plan works</span>
+              <strong>Salary − fixed amounts = spending budget</strong>
+              <small>Changing a spending share adjusts the unlocked buckets to keep the total at 100%.</small>
+            </div>
+          </div>
+          <p class="hint plan-hint">Changes apply the next time you fund a cycle. New bills start when due. To adjust this cycle’s bill, open it in Overview.${s.paydayCycles ? ` Current cycle runs ${monthName(currentMonth())}.` : ''}</p>
         </div>
       </div>
 
-      <div id="plan-summary" class="plan-summary"></div>
+      <div class="page-body">
+        <div id="plan-summary" class="plan-summary"></div>
 
-      <div class="plan-waterfall-group">
-        <div class="waterfall-banner">
-          <div class="waterfall-banner-top">
-            <div>
-              <span class="step-pill">1 · Fixed amounts</span>
-              <h2>Bills, savings &amp; investments</h2>
-              <p>Set the rupee amount for each bucket. Open Type rules to change funding priority and rollover defaults.</p>
+        <div class="plan-waterfall-group">
+          <div class="waterfall-banner">
+            <div class="waterfall-banner-top">
+              <div>
+                <span class="step-pill">01 · Fixed amounts</span>
+                <h2>Bills, savings &amp; investments</h2>
+                <p>Set the rupee amount for each bucket. Open Type rules to change funding priority and rollover defaults.</p>
+              </div>
+              ${button('+ Add Fixed Bucket Type', 'open-bucket-type', 'data-kind="fixed"', 'small ghost')}
             </div>
-            ${button('+ Add Fixed Bucket Type', 'open-bucket-type', 'data-kind="fixed"', 'small ghost')}
           </div>
-        </div>
 
-        ${fixedTypes.map(bt => {
-          const items = active().filter(c => catBucketTypeId(c) === bt.id);
-          return `
-            <section class="plan-section" data-bt-section="${esc(bt.id)}">
-              <div class="plan-section-head">
-                <div>
-                  <div class="plan-section-title">
-                    <span class="plan-type-icon" style="background:${esc(bt.color || '#23735f')}18">${esc(bt.icon || '🏷️')}</span>
-                    <h3>${esc(bt.name)}</h3>
-                    <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
-                    <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
+          ${fixedTypes.map((bt, idx) => {
+            const items = active().filter(c => catBucketTypeId(c) === bt.id);
+            return `
+              <section class="plan-section" data-bt-section="${esc(bt.id)}" data-behavior="${esc(bt.behavior || 'bill')}">
+                <div class="plan-section-head">
+                  <div>
+                    <div class="plan-section-title">
+                      <span class="band-index">${indexTag(idx)}</span>
+                      <span class="plan-type-icon" style="background:${esc(bt.color || '#133a29')}24">${esc(bt.icon || '🏷️')}</span>
+                      <h3>${esc(bt.name)}</h3>
+                      <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
+                      <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
+                    </div>
+                    <p>${esc(bt.description || '')}</p>
+                    <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
                   </div>
-                  <p>${esc(bt.description || '')}</p>
-                  <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
-                </div>
-                <div class="plan-section-actions">
-                  ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
-                  ${button(`+ Add bucket`, 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
-                </div>
-              </div>
-              <div class="plan-rows" data-plan-type="${esc(bt.id)}">
-                ${items.map(planRow).join('')}
-              </div>
-            </section>`;
-        }).join('')}
-      </div>
-
-      <div class="plan-waterfall-group">
-        <div class="waterfall-banner">
-          <div class="waterfall-banner-top">
-            <div>
-              <span class="step-pill">2 · Percentage shares</span>
-              <h2>Spending buckets</h2>
-              <p>Drag any slider or type a percentage—the other unlocked spending buckets automatically rebalance so the total stays at 100%. Click 🔒 to lock a bucket’s share.</p>
-            </div>
-            <div class="plan-section-actions">
-              ${button('Split evenly', 'even-percents', '', 'small ghost')}
-              ${button('+ Add % Bucket Type', 'open-bucket-type', 'data-kind="flex"', 'small ghost')}
-            </div>
-          </div>
-        </div>
-
-        ${flexTypes.map(bt => {
-          const items = active().filter(c => catBucketTypeId(c) === bt.id);
-          return `
-            <section class="plan-section" data-bt-section="${esc(bt.id)}">
-              <div class="plan-section-head">
-                <div>
-                  <div class="plan-section-title">
-                    <span class="plan-type-icon" style="background:${esc(bt.color || '#6c8a45')}18">${esc(bt.icon || '🛒')}</span>
-                    <h3>${esc(bt.name)}</h3>
-                    <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
-                    <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
+                  <div class="plan-section-actions">
+                    ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
+                    ${button(`+ Add bucket`, 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
                   </div>
-                  <p>${esc(bt.description || '')}</p>
-                  <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
                 </div>
-                <div class="plan-section-actions">
-                  ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
-                  ${button('+ Add bucket', 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
+                <div class="plan-rows" data-plan-type="${esc(bt.id)}">
+                  ${items.map(planRow).join('')}
                 </div>
-              </div>
-              <div class="plan-rows" data-plan-type="${esc(bt.id)}">
-                ${items.map(planRow).join('')}
-              </div>
-            </section>`;
-        }).join('')}
-      </div>
-
-      <section class="panel plan-advanced">
-        <div class="plan-advanced-head">
-          <div>
-            <span class="section-step">3 · Leftovers</span>
-            <h3>Where should extra cash go?</h3>
-            <p class="hint">After funding your plan, fill this bucket first. Choose savings to set a cash limit and direct the rest elsewhere.</p>
-          </div>
-          <label class="field">
-            <span>Send surplus to first</span>
-            <select name="surplus">
-              <option value="">Keep in Unassigned</option>
-              <optgroup label="Split equally across a bucket type">
-                ${allTypes.filter(bt => bt.allowSurplus && !['bill', 'spending'].includes(bt.behavior) && active().some(c => catBucketTypeId(c) === bt.id)).map(bt => `<option value="type:${esc(bt.id)}" ${s.surplusCategoryId === `type:${bt.id}` ? 'selected' : ''}>All buckets in ${esc(bt.name)} (split equally)</option>`).join('')}
-              </optgroup>
-              <optgroup label="Single bucket">
-                ${active().filter(c => {
-                  const bt = catBucketType(c);
-                  return bt?.allowSurplus !== undefined ? bt.allowSurplus && !['bill', 'spending'].includes(type(c)) : ['saving', 'investment'].includes(type(c));
-                }).map(c => `<option value="${c.id}" ${s.surplusCategoryId === c.id ? 'selected' : ''}>${esc(c.name)} (${esc(catBucketType(c).name)})</option>`).join('')}
-              </optgroup>
-            </select>
-          </label>
+              </section>`;
+          }).join('')}
         </div>
-        <div class="overflow-rule" ${type(cat(s.surplusCategoryId) || {}) === 'saving' ? '' : 'hidden'}>
-          <div class="form-grid">
-            ${amountField('Cash limit in this bucket', 'reserveLimit', rupees(cat(s.surplusCategoryId)?.capPaise), false, 'No limit')}
-            <label class="field"><span>When full, send extra cash to</span>
-              <select name="overflowTo">
+
+        <div class="plan-waterfall-group">
+          <div class="waterfall-banner">
+            <div class="waterfall-banner-top">
+              <div>
+                <span class="step-pill">02 · Percentage shares</span>
+                <h2>Spending buckets</h2>
+                <p>Drag any slider or type a percentage—the other unlocked spending buckets automatically rebalance so the total stays at 100%. Click 🔒 to lock a bucket’s share.</p>
+              </div>
+              <div class="plan-section-actions">
+                ${button('Split evenly', 'even-percents', '', 'small ghost')}
+                ${button('+ Add % Bucket Type', 'open-bucket-type', 'data-kind="flex"', 'small ghost')}
+              </div>
+            </div>
+          </div>
+
+          ${flexTypes.map((bt, idx) => {
+            const items = active().filter(c => catBucketTypeId(c) === bt.id);
+            return `
+              <section class="plan-section" data-bt-section="${esc(bt.id)}" data-behavior="${esc(bt.behavior || 'spending')}">
+                <div class="plan-section-head">
+                  <div>
+                    <div class="plan-section-title">
+                      <span class="band-index">${indexTag(fixedTypes.length + idx)}</span>
+                      <span class="plan-type-icon" style="background:${esc(bt.color || '#e54830')}24">${esc(bt.icon || '🛒')}</span>
+                      <h3>${esc(bt.name)}</h3>
+                      <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
+                      <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
+                    </div>
+                    <p>${esc(bt.description || '')}</p>
+                    <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
+                  </div>
+                  <div class="plan-section-actions">
+                    ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
+                    ${button('+ Add bucket', 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
+                  </div>
+                </div>
+                <div class="plan-rows" data-plan-type="${esc(bt.id)}">
+                  ${items.map(planRow).join('')}
+                </div>
+              </section>`;
+          }).join('')}
+        </div>
+
+        <section class="panel plan-advanced">
+          <div class="plan-advanced-head">
+            <div>
+              <span class="section-step">03 · Leftovers</span>
+              <h3>Where should extra cash go?</h3>
+              <p class="hint">After funding your plan, fill this bucket first. Choose savings to set a cash limit and direct the rest elsewhere.</p>
+            </div>
+            <label class="field">
+              <span>Send surplus to first</span>
+              <select name="surplus">
                 <option value="">Keep in Unassigned</option>
-                ${active().filter(c=>['saving','investment'].includes(type(c)) && !c.targetPaise && c.rollover && c.capPaise == null).map(c=>`<option value="${esc(c.id)}" ${s.overflow?.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                <option value="new:investment">+ New investment bucket</option>
-                <option value="new:saving">+ New savings bucket</option>
+                <optgroup label="Split equally across a bucket type">
+                  ${allTypes.filter(bt => bt.allowSurplus && !['bill', 'spending'].includes(bt.behavior) && active().some(c => catBucketTypeId(c) === bt.id)).map(bt => `<option value="type:${esc(bt.id)}" ${s.surplusCategoryId === `type:${bt.id}` ? 'selected' : ''}>All buckets in ${esc(bt.name)} (split equally)</option>`).join('')}
+                </optgroup>
+                <optgroup label="Single bucket">
+                  ${active().filter(c => {
+                    const bt = catBucketType(c);
+                    return bt?.allowSurplus !== undefined ? bt.allowSurplus && !['bill', 'spending'].includes(type(c)) : ['saving', 'investment'].includes(type(c));
+                  }).map(c => `<option value="${c.id}" ${s.surplusCategoryId === c.id ? 'selected' : ''}>${esc(c.name)} (${esc(catBucketType(c).name)})</option>`).join('')}
+                </optgroup>
               </select>
             </label>
           </div>
-          <div class="form-grid" data-overflow-details ${s.overflow ? '' : 'hidden'}>
-            <label class="field" data-new-destination hidden><span>Bucket name</span><input name="overflowName" maxlength="40" value="Short-term investment"></label>
-            <label class="field"><span>Display label</span><input name="readyLabel" maxlength="40" value="${esc(s.overflow?.label || 'Ready to invest')}"></label>
+          <div class="overflow-rule" ${type(cat(s.surplusCategoryId) || {}) === 'saving' ? '' : 'hidden'}>
+            <div class="form-grid">
+              ${amountField('Cash limit in this bucket', 'reserveLimit', rupees(cat(s.surplusCategoryId)?.capPaise), false, 'No limit')}
+              <label class="field"><span>When full, send extra cash to</span>
+                <select name="overflowTo">
+                  <option value="">Keep in Unassigned</option>
+                  ${active().filter(c=>['saving','investment'].includes(type(c)) && !c.targetPaise && c.rollover && c.capPaise == null).map(c=>`<option value="${esc(c.id)}" ${s.overflow?.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                  <option value="new:investment">+ New investment bucket</option>
+                  <option value="new:saving">+ New savings bucket</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-grid" data-overflow-details ${s.overflow ? '' : 'hidden'}>
+              <label class="field" data-new-destination hidden><span>Bucket name</span><input name="overflowName" maxlength="40" value="Short-term investment"></label>
+              <label class="field"><span>Display label</span><input name="readyLabel" maxlength="40" value="${esc(s.overflow?.label || 'Ready to invest')}"></label>
+            </div>
+            <p class="hint" data-flow-hint>Leave the limit blank to keep saving here. Overflow buckets have no fixed monthly payment. Money stays in your bank until you transfer it.</p>
           </div>
-          <p class="hint" data-flow-hint>Leave the limit blank to keep saving here. Overflow buckets have no fixed monthly payment. Money stays in your bank until you transfer it.</p>
-        </div>
-      </section>
+        </section>
 
-      <div class="plan-save" ${app.dirty || s.planConfirmed === false ? '' : 'hidden'}>
-        <div>
-          <strong>${s.planConfirmed === false ? 'Step 1 complete? Save your plan to continue.' : 'You have unsaved changes to your monthly plan.'}</strong>
-          <p class="fine">Applies when you next fund a cycle. Existing funded budgets keep their snapshot.</p>
+        <div class="plan-save" ${app.dirty || s.planConfirmed === false ? '' : 'hidden'}>
+          <div>
+            <strong>${s.planConfirmed === false ? 'Step 1 complete? Save your plan to continue.' : 'You have unsaved changes to your monthly plan.'}</strong>
+            <p class="fine">Applies when you next fund a cycle. Existing funded budgets keep their snapshot.</p>
+          </div>
+          <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue →' : 'Save plan'}</button>
         </div>
-        <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue →' : 'Save plan'}</button>
       </div>
     </form>`;
 }
@@ -1192,10 +1302,10 @@ function updatePlanTotal() {
   const savings = totalFor('saving');
   const investments = totalFor('investment');
   const split = [
-    {label:'Bills & EMIs', amount:fixed - savings - investments, color:'#22694f'},
-    {label:hasFlex ? 'Everyday' : 'Unplanned', amount:spending, color:'#68b498'},
-    {label:'Savings', amount:savings, color:'#7196c6'},
-    {label:'Investments', amount:investments, color:'#ae91ce'}
+    {label:'Bills & EMIs', amount:fixed - savings - investments, color:'#f9ce3e'},
+    {label:hasFlex ? 'Everyday' : 'Unplanned', amount:spending, color:'#133a29'},
+    {label:'Savings', amount:savings, color:'#5ea83a'},
+    {label:'Investments', amount:investments, color:'#e54830'}
   ];
 
   for (const row of $$('.plan-line[data-kind="flex"]', f)) {
@@ -1302,34 +1412,40 @@ function activityView() {
   rows.sort((a, b) => b.key.localeCompare(a.key));
 
   return `
-    ${pageHead('Activity', '', monthPicker() + logExpense())}
-    <div class="activity-tools">
-      <input type="search" data-control="search" value="${esc(app.search)}" placeholder="Search by description, bucket, or type…" aria-label="Search activity">
-      <select data-control="filter" aria-label="Activity type">
-        ${[
-          ['all', 'All entries'],
-          ['expense', 'Expenses & bills'],
-          ['income', 'Income'],
-          ['transfer', 'Investments, savings & EMIs'],
-          ['budget', 'Bucket moves & funding']
-        ].map(([v, l]) => `<option value="${v}" ${app.filter === v ? 'selected' : ''}>${l}</option>`).join('')}
-      </select>
-      ${button('+ Log income', 'income', '', 'ghost')}
-      ${button('Move money', 'move')}
+    <div class="page-stage">
+      <div class="stage-inner">
+        ${pageHead('Activity', '', monthPicker(), '• Complete ledger')}
+      </div>
     </div>
-    <div class="panel activity-list">
-      ${rows.map(r => `
-        <button class="activity-row" type="button" data-action="${r.action}" data-id="${r.id}" data-kind="${r.kind}" data-search="${esc(`${r.label} ${r.detail}`.toLowerCase())}">
-          ${bucketIcon(r)}
-          <span class="activity-description">
-            <strong>${esc(r.label)}</strong>
-            <small>${shortDate(r.date)} · ${esc(r.detail)}</small>
-          </span>
-          <strong class="${r.kind !== 'budget' && r.amount > 0 ? 'positive' : r.kind !== 'budget' ? 'negative' : ''}">
-            ${r.amount == null ? 'View' : `${r.kind === 'budget' ? '' : r.amount > 0 ? '+' : '−'}${money(Math.abs(r.amount))}`}
-          </strong>
-        </button>`).join('')}
-      <div class="empty" id="activity-empty">No activity matches this view for ${monthName(app.period)}.</div>
+    <div class="page-body">
+      <div class="activity-tools">
+        <input type="search" data-control="search" value="${esc(app.search)}" placeholder="Search by description, bucket, or type…" aria-label="Search activity">
+        <select data-control="filter" aria-label="Activity type">
+          ${[
+            ['all', 'All entries'],
+            ['expense', 'Expenses & bills'],
+            ['income', 'Income'],
+            ['transfer', 'Investments, savings & EMIs'],
+            ['budget', 'Bucket moves & funding']
+          ].map(([v, l]) => `<option value="${v}" ${app.filter === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+        ${button('+ Log income', 'income', '', 'ghost')}
+        ${button('Move money', 'move')}
+      </div>
+      <div class="panel activity-list">
+        ${rows.map(r => `
+          <button class="activity-row" type="button" data-action="${r.action}" data-id="${r.id}" data-kind="${r.kind}" data-search="${esc(`${r.label} ${r.detail}`.toLowerCase())}">
+            ${bucketIcon(r)}
+            <span class="activity-description">
+              <strong>${esc(r.label)}</strong>
+              <small>${shortDate(r.date)} · ${esc(r.detail)}</small>
+            </span>
+            <strong class="${r.kind !== 'budget' && r.amount > 0 ? 'positive' : r.kind !== 'budget' ? 'negative' : ''}">
+              ${r.amount == null ? 'View' : `${r.kind === 'budget' ? '' : r.amount > 0 ? '+' : '−'}${money(Math.abs(r.amount))}`}
+            </strong>
+          </button>`).join('')}
+        <div class="empty" id="activity-empty">No activity matches this view for ${monthName(app.period)}.</div>
+      </div>
     </div>`;
 }
 
@@ -1351,95 +1467,101 @@ function settingsView() {
   const s = app.data.settings;
   const bts = bucketTypes();
   return `
-    ${pageHead('Settings', 'Manage bucket types, rules and backups.')}
-    <div class="settings-grid">
-      <section class="panel settings-card settings-card-wide">
-        <div class="settings-card-head">
-          <span class="settings-icon">⊞</span>
-          <div class="settings-copy">
-            <h2>Bucket types (${bts.length})</h2>
-            <p>Set how each group is funded, when bills are due and what happens to unused money.</p>
-          </div>
-          ${button('+ Add bucket type', 'open-bucket-type', '', 'primary small')}
-        </div>
-        <div class="bt-settings-list">
-          ${bts.map(bt => {
-            const count = active().filter(c => catBucketTypeId(c) === bt.id).length;
-            return `
-              <div class="bt-settings-row">
-                ${bucketIcon(bt)}
-                <div class="bt-settings-main">
-                  <strong>${esc(bt.name)} <span class="plan-count">${count} bucket${count === 1 ? '' : 's'}</span></strong>
-                  <small>${esc(bt.description || '')}</small>
-                  <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
-                </div>
-                <div class="bt-settings-actions">
-                  ${button('+ Add bucket', 'quick-add-bucket', `data-type="${esc(bt.id)}"`, 'small ghost')}
-                  ${button('Configure rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
-                </div>
-              </div>`;
-          }).join('')}
-        </div>
-      </section>
-
-      <section class="panel settings-card">
-        <div class="settings-card-head">
-          <span class="settings-icon">◫</span>
-          <div>
-            <h2>Backups &amp; Balance Sync</h2>
-            <p>Export your ledger as JSON, restore a backup, or verify your bank balance.</p>
-          </div>
-        </div>
-        <div class="settings-buttons">
-          <a class="btn ghost" href="/api/export">↓ Download JSON backup</a>
-          <label class="btn ghost">↑ Restore from backup file<input id="restore-file" type="file" accept=".json" hidden></label>
-          ${button('✓ Match bank balance', 'reconcile')}
-        </div>
-      </section>
-
-      <section class="panel settings-card">
-        <div class="settings-card-head">
-          <span class="settings-icon">?</span>
-          <div>
-            <h2>Guide &amp; Rules</h2>
-            <p>Learn how planning, monthly funding, rollovers, and balance corrections work.</p>
-          </div>
-        </div>
-        ${button('Read how Khaata works', 'help')}
-      </section>
-
-      <details class="panel settings-card">
-        <summary>
-          <span class="settings-icon">↗</span>
-          <span>
-            <strong>Automatic bank / UPI alerts</strong>
-            <small>Optional local webhook for SMS or notification forwarders.</small>
-          </span>
-        </summary>
-        <div class="settings-card-body">
-          <label class="field"><span>Local POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
-          <label class="field"><span>Ingest token (x-ingest-token)</span><input readonly value="${esc(s.ingestToken)}"></label>
-          ${button('Generate new token', 'token')}
-        </div>
-      </details>
-
-      <details class="panel settings-card">
-        <summary>
-          <span class="settings-icon">○</span>
-          <span>
-            <strong>Reset or load example data</strong>
-            <small>Try the sample ledger or wipe all data to start fresh.</small>
-          </span>
-        </summary>
-        <div class="settings-card-body">
-          <div class="settings-buttons">
-            ${button('Load example data', 'demo')}
-            ${button('Erase all data & start over', 'reset', '', 'danger')}
-          </div>
-        </div>
-      </details>
+    <div class="page-stage">
+      <div class="stage-inner">
+        ${pageHead('Settings', 'Manage bucket types, rules and backups.', '', '• Ledger configuration')}
+      </div>
     </div>
-    <p class="fine settings-foot">Khaata saves locally in <code>data/store.json</code>. Cloud sync is optional.</p>`;
+    <div class="page-body">
+      <div class="settings-grid">
+        <section class="panel settings-card settings-card-wide">
+          <div class="settings-card-head">
+            <span class="settings-icon">⊞</span>
+            <div class="settings-copy">
+              <h2>Bucket types (${bts.length})</h2>
+              <p>Set how each group is funded, when bills are due and what happens to unused money.</p>
+            </div>
+            ${button('+ Add bucket type', 'open-bucket-type', '', 'primary small')}
+          </div>
+          <div class="bt-settings-list">
+            ${bts.map(bt => {
+              const count = active().filter(c => catBucketTypeId(c) === bt.id).length;
+              return `
+                <div class="bt-settings-row" data-behavior="${esc(bt.behavior || 'bill')}">
+                  ${bucketIcon(bt)}
+                  <div class="bt-settings-main">
+                    <strong>${esc(bt.name)} <span class="plan-count">${count} bucket${count === 1 ? '' : 's'}</span></strong>
+                    <small>${esc(bt.description || '')}</small>
+                    <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
+                  </div>
+                  <div class="bt-settings-actions">
+                    ${button('+ Add bucket', 'quick-add-bucket', `data-type="${esc(bt.id)}"`, 'small ghost')}
+                    ${button('Configure rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </section>
+
+        <section class="panel settings-card settings-backup">
+          <div class="settings-card-head">
+            <span class="settings-icon">◫</span>
+            <div>
+              <h2>Backups &amp; Balance Sync</h2>
+              <p>Export your ledger as JSON, restore a backup, or verify your bank balance.</p>
+            </div>
+          </div>
+          <div class="settings-buttons">
+            <a class="btn ghost" href="/api/export">↓ Download JSON backup</a>
+            <label class="btn ghost">↑ Restore from backup file<input id="restore-file" type="file" accept=".json" hidden></label>
+            ${button('✓ Match bank balance', 'reconcile')}
+          </div>
+        </section>
+
+        <section class="panel settings-card settings-guide">
+          <div class="settings-card-head">
+            <span class="settings-icon">?</span>
+            <div>
+              <h2>Guide &amp; Rules</h2>
+              <p>Learn how planning, monthly funding, rollovers, and balance corrections work.</p>
+            </div>
+          </div>
+          ${button('Read how Khaata works', 'help')}
+        </section>
+
+        <details class="panel settings-card settings-accordion settings-webhook">
+          <summary>
+            <span class="settings-icon">↗</span>
+            <span>
+              <strong>Automatic bank / UPI alerts</strong>
+              <small>Optional local webhook for SMS or notification forwarders.</small>
+            </span>
+          </summary>
+          <div class="settings-card-body">
+            <label class="field"><span>Local POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
+            <label class="field"><span>Ingest token (x-ingest-token)</span><input readonly value="${esc(s.ingestToken)}"></label>
+            ${button('Generate new token', 'token')}
+          </div>
+        </details>
+
+        <details class="panel settings-card settings-accordion settings-danger">
+          <summary>
+            <span class="settings-icon">○</span>
+            <span>
+              <strong>Reset or load example data</strong>
+              <small>Try the sample ledger or wipe all data to start fresh.</small>
+            </span>
+          </summary>
+          <div class="settings-card-body">
+            <div class="settings-buttons">
+              ${button('Load example data', 'demo')}
+              ${button('Erase all data & start over', 'reset', '', 'danger')}
+            </div>
+          </div>
+        </details>
+      </div>
+      <p class="fine settings-foot">Khaata saves locally in <code>data/store.json</code>. Cloud sync is optional.</p>
+    </div>`;
 }
 
 /* ------------------------------------------------------------------ */
