@@ -83,6 +83,7 @@ html {
   -webkit-text-size-adjust: 100%;
   background: var(--forest);
   scrollbar-gutter: stable;
+  scroll-padding-block: 78px 24px;
 }
 
 body {
@@ -165,6 +166,20 @@ h1, h2, h3 {
 .positive, .status-done { color: var(--leaf); }
 .warm { color: var(--marigold-deep); }
 .dec { opacity: 0.5; font-weight: 500; }
+
+/* Scale long rupee amounts to the space in their tile, keeping paise together. */
+.guide-metric strong,
+.wealth-mini-tile strong,
+.holdings-item strong,
+.investment-summary-bar strong,
+.plan-totals strong {
+  container-type: inline-size;
+}
+
+.tile-money {
+  font-size: min(1em, calc(164cqi / var(--characters)));
+  white-space: nowrap;
+}
 
 /* Boot loader */
 .boot {
@@ -611,7 +626,7 @@ input, select, textarea {
 }
 
 input:hover, select:hover, textarea:hover {
-  background: #ffffff;
+  background-color: #ffffff;
 }
 
 input:focus, select:focus, textarea:focus {
@@ -1039,6 +1054,11 @@ select optgroup {
   box-shadow: none;
 }
 
+.month-picker:focus-within {
+  outline: 2px solid var(--marigold);
+  outline-offset: 3px;
+}
+
 /* Notices (Editorial Ribbon Banners) */
 .notice {
   display: flex;
@@ -1399,6 +1419,7 @@ svg {
 
 .guide-foot {
   display: grid;
+  align-items: stretch;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0;
   border-top: 1.5px solid var(--cream-line-strong);
@@ -1406,6 +1427,9 @@ svg {
 }
 
 .guide-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   padding: 16px 20px 16px 0;
 }
 
@@ -1528,7 +1552,7 @@ svg {
 
 .cash-stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(210px, 45%)), 1fr));
   gap: 6px 18px;
   margin-bottom: 18px;
 }
@@ -1543,9 +1567,6 @@ svg {
   color: var(--muted);
   gap: 7px;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .stat strong {
@@ -1753,6 +1774,7 @@ svg {
 
 .envelope-balance {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 7px;
   margin-bottom: 14px;
@@ -2075,7 +2097,7 @@ svg {
 
 /* Overdue Overrides Everything with High-Contrast Vermilion */
 .commitment.is-overdue {
-  background: var(--vermilion) !important;
+  background: var(--vermilion-deep) !important;
   color: var(--paper) !important;
   border-color: var(--ink) !important;
 }
@@ -2086,8 +2108,10 @@ svg {
   border-color: var(--ink) !important;
 }
 
-.commitment.is-overdue .negative {
-  color: var(--marigold) !important;
+.commitment.is-overdue .negative,
+.commitment.is-overdue .commitment-amount,
+.commitment.is-overdue .btn.plain {
+  color: var(--paper) !important;
 }
 
 .commitment.is-overdue .commitment-action {
@@ -2157,6 +2181,10 @@ svg {
   overflow-wrap: anywhere;
 }
 
+.ready-cash > .between {
+  flex-wrap: wrap;
+}
+
 .ready-cash > .between h2 {
   color: var(--ink);
 }
@@ -2173,6 +2201,10 @@ svg {
 
 .ready-cash .stat {
   border-color: rgba(20, 23, 20, 0.22);
+}
+
+.ready-cash .stat strong {
+  white-space: normal;
 }
 
 .ready-cash .stat span {
@@ -2275,13 +2307,6 @@ svg {
 }
 
 /* 3. Recent Activity Archival Receipt Sheet */
-.panel.recent-panel {
-  background: var(--paper);
-  border: var(--border-ink-2);
-  border-top: 5px solid var(--ink);
-  box-shadow: var(--shadow-md);
-}
-
 .recent-head {
   align-items: flex-end !important;
   padding-bottom: 12px;
@@ -2343,6 +2368,7 @@ svg {
 .recent-main small {
   color: var(--muted);
   font: 400 11px/1.3 var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .recent-row > strong {
@@ -2374,8 +2400,6 @@ svg {
 .panel.holdings {
   background: var(--forest);
   color: var(--cream);
-  border: var(--border-ink-2);
-  box-shadow: var(--shadow-lg);
 }
 
 .holdings h2 {
@@ -2425,6 +2449,7 @@ svg {
 
 .ring {
   width: min(48%, 212px);
+  container-type: inline-size;
   aspect-ratio: 1;
   background: conic-gradient(var(--marigold) var(--portion), var(--pistachio) var(--portion));
   border-radius: 50%;
@@ -2446,10 +2471,11 @@ svg {
 
 .ring strong {
   position: relative;
-  width: 74%;
+  width: 70%;
   text-align: center;
   margin: 0;
   font: 800 28px/1.05 var(--font-display);
+  font-size: min(28px, calc(112cqi / var(--characters)));
   color: var(--cream);
 }
 
@@ -2482,7 +2508,6 @@ svg {
 }
 
 .panel.savings-dossier {
-  border-top: 5px solid var(--ink);
   display: flex;
   flex-direction: column;
 }
@@ -2529,14 +2554,14 @@ svg {
   box-shadow: var(--shadow-sm);
 }
 
-.investment-summary-bar span {
+.investment-summary-bar > div > span {
   color: var(--muted);
   font: 700 10px/1.25 var(--font-mono);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 
-.investment-summary-bar > div.is-highlight span {
+.investment-summary-bar > div.is-highlight > span {
   color: var(--ink-soft);
 }
 
@@ -2589,6 +2614,7 @@ svg {
   letter-spacing: 0.015em;
   text-transform: uppercase;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .investment-name small {
@@ -2740,6 +2766,10 @@ svg {
   font: 800 24px/1 var(--font-display);
   text-transform: uppercase;
   letter-spacing: 0.015em;
+}
+
+.plan-summary > .between {
+  flex-wrap: wrap;
 }
 
 .plan-summary > .between span {
@@ -3068,6 +3098,7 @@ svg {
   font-size: 15px;
   font-weight: 700;
   color: var(--ink);
+  text-overflow: ellipsis;
 }
 
 .plan-name input:focus {
@@ -3255,7 +3286,8 @@ svg {
 }
 
 .plan-advanced-head .field {
-  min-width: 280px;
+  min-width: min(280px, 100%);
+  max-width: 100%;
 }
 
 .overflow-rule {
@@ -3334,7 +3366,7 @@ svg {
 }
 
 .activity-tools > select {
-  width: 245px;
+  width: 260px;
   flex: none;
 }
 
@@ -3344,8 +3376,6 @@ svg {
 
 .panel.activity-list {
   padding: 8px 20px;
-  border-top: 5px solid var(--ink);
-  border-bottom: 5px solid var(--ink);
 }
 
 .activity-row {
@@ -3380,20 +3410,16 @@ svg {
 }
 
 .activity-description strong {
-  overflow: hidden;
   font-size: 14.5px;
   font-weight: 700;
   color: var(--ink);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .activity-description small {
-  overflow: hidden;
   color: var(--muted);
   font: 400 11.5px/1.3 var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .activity-row > strong {
@@ -3420,7 +3446,6 @@ svg {
 
 .settings-card-wide {
   grid-column: 1 / -1;
-  border-top: 5px solid var(--ink);
 }
 
 .settings-card-head {
@@ -3509,6 +3534,7 @@ svg {
 
 .bt-settings-main strong {
   display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
@@ -3617,6 +3643,7 @@ svg {
 .settings-card > .btn {
   width: 100%;
   justify-content: flex-start;
+  white-space: normal;
 }
 
 .settings-card > summary {
@@ -3809,10 +3836,9 @@ svg {
   width: min(460px, 100%);
   padding: 32px;
   border: var(--border-ink-2);
-  border-top: 6px solid var(--ink);
   border-radius: var(--radius-panel);
   background: var(--paper);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
 }
 
 .setup-card h2 {
@@ -3868,6 +3894,7 @@ svg {
   inset: 0;
   z-index: 50;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 24px;
   background: rgba(12, 39, 27, 0.72);
@@ -3885,6 +3912,7 @@ svg {
   border-radius: var(--radius-panel);
   background: var(--cream);
   color: var(--ink);
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-modal);
 }
 
@@ -3926,6 +3954,7 @@ svg {
 
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
@@ -3936,6 +3965,8 @@ svg {
 
 .modal-actions .btn {
   min-width: 118px;
+  max-width: 100%;
+  white-space: normal;
 }
 
 /* Transaction Modal Switcher */
@@ -4121,6 +4152,7 @@ svg {
 
 .fund-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -4185,6 +4217,11 @@ svg {
   font-style: normal;
   font: 700 11px/1 var(--font-mono);
   color: var(--leaf);
+}
+
+.fund-added,
+.fund-preview strong {
+  white-space: nowrap;
 }
 
 .help-steps {
@@ -4318,6 +4355,13 @@ details[open] > summary::after {
 /* ------------------------------------------------------------------ */
 
 @media (max-width: 1180px) {
+  .topbar-inner {
+    padding-inline: 18px;
+    gap: 10px;
+  }
+  .nav-dock .nav-item {
+    padding-inline: 10px;
+  }
   .spending-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4347,6 +4391,9 @@ details[open] > summary::after {
 }
 
 @media (max-width: 920px) {
+  html {
+    scroll-padding-block: 70px calc(92px + env(safe-area-inset-bottom));
+  }
   .topbar-inner {
     grid-template-columns: auto auto;
     height: 60px;
@@ -4462,7 +4509,7 @@ details[open] > summary::after {
     padding: 12px 14px;
   }
   .plan-slider-wrap {
-    grid-column: 1 / -1;
+    grid-area: 2 / 1 / 3 / -1;
   }
   .activity-tools {
     flex-wrap: wrap;
@@ -4471,8 +4518,11 @@ details[open] > summary::after {
     flex-basis: 100%;
   }
   .activity-tools > select {
-    flex: 1;
+    flex: 1 0 min(100%, 260px);
     width: auto;
+  }
+  .plan-advanced-head .field {
+    width: 100%;
   }
   .plan-section-head,
   .panel-head,
@@ -4489,6 +4539,9 @@ details[open] > summary::after {
 }
 
 @media (max-width: 640px) {
+  html {
+    scrollbar-gutter: auto;
+  }
   .topbar-inner {
     height: 54px;
     padding: 0 14px;
@@ -4496,6 +4549,9 @@ details[open] > summary::after {
   }
   .brand {
     gap: 7px;
+  }
+  .brand-btn {
+    padding-right: 0;
   }
   .brand-mark {
     width: 30px;
@@ -4550,6 +4606,9 @@ details[open] > summary::after {
   .holdings-main {
     flex-direction: column;
   }
+  .ring {
+    width: min(100%, 172px);
+  }
   .holdings-legend {
     width: 100%;
     flex-direction: row;
@@ -4569,7 +4628,7 @@ details[open] > summary::after {
     grid-area: auto;
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
   .investment-actions {
@@ -4581,11 +4640,19 @@ details[open] > summary::after {
   }
   .bt-settings-actions {
     flex-direction: row;
+    flex-wrap: wrap;
     width: 100%;
+  }
+  .activity-tools > .btn {
+    flex: 1 1 auto;
+  }
+  .activity-row {
+    gap: 10px;
   }
   .plan-line-main,
   .plan-line.is-fixed-line .plan-line-main {
     grid-template-columns: 34px minmax(0, 1fr) auto;
+    gap: 8px;
     grid-template-areas:
       "pic name rules"
       "amount amount amount"
@@ -4598,7 +4665,7 @@ details[open] > summary::after {
   }
   .plan-icon { grid-area: pic; }
   .plan-name { grid-area: name; }
-  .plan-opt-btn { grid-area: rules; }
+  .plan-opt-btn { grid-area: rules; padding-inline: 8px; }
   .plan-line-main .money-input { grid-area: amount; }
   .plan-slider-wrap { grid-area: slider; }
   .plan-calc-rupees { min-width: 0; }
@@ -4613,7 +4680,6 @@ details[open] > summary::after {
   .modal-backdrop {
     padding: 0;
     align-items: end;
-    grid-template-columns: minmax(0, 1fr);
   }
   .modal {
     max-height: 94dvh;
@@ -4648,13 +4714,81 @@ details[open] > summary::after {
   }
 }
 
+@media (max-width: 460px) {
+  .tx-pill {
+    flex-basis: 26%;
+  }
+  .plan-totals > div,
+  .investment-summary-bar > div,
+  .holdings-item,
+  .wealth-mini-tile {
+    padding: 12px 10px;
+  }
+  .plan-totals strong,
+  .investment-summary-bar strong,
+  .holdings-item strong,
+  .wealth-mini-tile strong {
+    font-size: 24px;
+  }
+  .notice {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
 @media (max-width: 370px) {
-  .tx-type-pills {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+  .setup-art h1 {
+    font-size: min(54px, 15vw);
+  }
+  .topbar .brand-name {
+    font-size: 18px;
+  }
+  .plan-totals,
+  .investment-summary-bar,
+  .investment-metrics,
+  .wealth-mini-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .holdings-legend {
+    flex-direction: column;
+  }
+  .plan-line-main {
+    grid-template-areas:
+      "pic name name"
+      "amount amount rules"
+      "slider slider slider";
+  }
+  .plan-line.is-fixed-line .plan-line-main {
+    grid-template-areas:
+      "pic name name"
+      "amount amount rules";
+  }
+  .all-buckets {
+    padding-inline: 10px;
+  }
+  .bucket-row.commitment {
+    padding: 12px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .bucket-row.commitment .bucket-main {
+    flex-basis: 100%;
   }
   .cash-actions {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cash .cash-figure {
+    font-size: 10vw;
+  }
+  .recent-main strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 350px) {
+  .topbar .brand-name {
+    display: none;
   }
 }
 

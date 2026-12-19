@@ -109,6 +109,10 @@ const logoMark = `<svg class="brand-mark" aria-hidden="true" viewBox="0 0 40 40"
 const brand = () => `<div class="brand">${logoMark}<span class="brand-name">Khaata</span></div>`;
 const indexTag = n => `+ ${String(n + 1).padStart(2, '0')}`;
 const moneyHtml = n => money(n).replace(/(\.\d{2})$/, '<span class="dec">$1</span>');
+function tileMoney(n, signed = false) {
+  const text = (signed && n >= 0 ? '+' : '') + money(n);
+  return `<span class="tile-money" style="--characters:${text.length}">${text}</span>`;
+}
 const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc'};
 function bucketIcon(c) {
   const symbol = Object.hasOwn(symbols, c.icon) && symbols[c.icon];
@@ -128,7 +132,7 @@ const monthOptions = (selected, fundingOnly = false) =>
     .filter(p => !fundingOnly || p >= currentMonth())
     .sort()
     .reverse()
-    .map(p => `<option value="${p}" ${p === selected ? 'selected' : ''}>${monthName(p)}${p === currentMonth() ? ' (Current)' : ''}</option>`)
+    .map(p => `<option value="${p}" ${p === selected ? 'selected' : ''}>${monthName(p)}</option>`)
     .join('');
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -171,7 +175,7 @@ function toast(message, error = false) {
 
 let previousFocus;
 function modal(title, body, subtitle = '') {
-  previousFocus = document.activeElement;
+  if (!app.modal) previousFocus = document.activeElement;
   app.modal = true;
   $('#modal-root').innerHTML = `
     <div class="modal-backdrop">
@@ -187,14 +191,21 @@ function modal(title, body, subtitle = '') {
       </section>
     </div>`;
   document.body.classList.add('modal-open');
-  setTimeout(() => ($('#modal-root .modal-body input:not([type=hidden]):not([readonly]):not([type=range]), #modal-root .modal-body select') || $('#modal-root button'))?.focus(), 0);
+  const dialog = $('#modal-root .modal');
+  setTimeout(() => {
+    if (!dialog?.isConnected) return;
+    const first = $$('.modal-body input:not([readonly]), .modal-body select', dialog)
+      .find(el => !el.disabled && el.getClientRects().length);
+    (first || $('button', dialog))?.focus({preventScroll:true});
+  }, 0);
 }
 
 function close() {
   app.modal = false;
   $('#modal-root').innerHTML = '';
   document.body.classList.remove('modal-open');
-  previousFocus?.focus();
+  previousFocus?.focus({preventScroll:true});
+  previousFocus = null;
 }
 
 const actions = (label = 'Save') =>
@@ -365,7 +376,7 @@ function pageHead(title, sub = '', rightContent = '', kicker = '') {
 
 function monthPicker() {
   return `<label class="month-picker">${icon('calendar',17)}
-    <select data-control="month" aria-label="Budget cycle">${monthOptions(app.period).replace(' (Current)', '')}</select>
+    <select data-control="month" aria-label="Budget cycle">${monthOptions(app.period)}</select>
   </label>`;
 }
 
@@ -419,8 +430,8 @@ function guide() {
     </div>
     <h2 class="balance">${value.replace(/(\.\d{2})$/, '<span>$1</span>')}${current && !waiting ? '<em> / day</em>' : ''}</h2>
     <div class="guide-foot">
-      <div class="guide-metric"><small>${current ? 'Safe to spend' : 'Everyday budget'}</small><strong>${money(current ? s.safeToSpendPaise : s.dailyBudgetPaise)}</strong></div>
-      <div class="guide-metric"><small>Planned purchases</small><strong>${money(s.purchaseReservePaise)}</strong></div>
+      <div class="guide-metric"><small>${current ? 'Safe to spend' : 'Everyday budget'}</small><strong>${tileMoney(current ? s.safeToSpendPaise : s.dailyBudgetPaise)}</strong></div>
+      <div class="guide-metric"><small>Planned purchases</small><strong>${tileMoney(s.purchaseReservePaise)}</strong></div>
     </div>
     <div class="guide-ruler" aria-hidden="true"></div>
   </section>`;
@@ -617,8 +628,8 @@ function wealthCard() {
       ${toView('View details','wealth')}
     </div>
     <div class="wealth-mini-grid">
-      <div class="wealth-mini-tile"><span class="row">${icon('shield', 16)}Savings</span><strong>${money(w.savings)}</strong></div>
-      <div class="wealth-mini-tile"><span class="row">${icon('trend', 16)}Investments</span><strong>${money(w.invested)}</strong></div>
+      <div class="wealth-mini-tile"><span class="row">${icon('shield', 16)}Savings</span><strong>${tileMoney(w.savings)}</strong></div>
+      <div class="wealth-mini-tile"><span class="row">${icon('trend', 16)}Investments</span><strong>${tileMoney(w.invested)}</strong></div>
     </div>
     ${!w.complete ? '<small class="wealth-note">Estimate only. Some investment values are missing or out of date.</small>' : ''}
   </section>`;
@@ -691,15 +702,15 @@ function wealthView() {
           <span class="section-kicker">• Combined net worth</span>
           <h2>Combined value${w.complete ? '' : ' · estimate'}</h2>
           <div class="holdings-main">
-            <div class="ring" style="--portion:${share}%;${w.total ? '' : 'background:rgba(251,245,230,0.2)'}"><strong>${moneyHtml(w.total)}</strong></div>
+            <div class="ring" style="--portion:${share}%;--characters:${money(w.total).length};${w.total ? '' : 'background:rgba(251,245,230,0.2)'}"><strong>${moneyHtml(w.total)}</strong></div>
             <div class="holdings-legend">
               <div class="holdings-item">
                 <div class="row"><i style="background:var(--marigold)"></i>Investments</div>
-                <strong>${money(w.invested)}</strong>
+                <strong>${tileMoney(w.invested)}</strong>
               </div>
               <div class="holdings-item">
                 <div class="row"><i style="background:var(--pistachio)"></i>Savings</div>
-                <strong>${money(w.savings)}</strong>
+                <strong>${tileMoney(w.savings)}</strong>
               </div>
             </div>
           </div>
@@ -762,19 +773,19 @@ function investmentView() {
         <div class="investment-summary-bar investment-summary-4">
           <div>
             <span>Cash awaiting transfer</span>
-            <strong>${money(totalCashWaiting)}</strong>
+            <strong>${tileMoney(totalCashWaiting)}</strong>
           </div>
           <div>
             <span>Total invested (put in)</span>
-            <strong>${money(totalInvested)}</strong>
+            <strong>${tileMoney(totalInvested)}</strong>
           </div>
           <div class="is-highlight">
             <span>${portfolio.worthComplete ? 'Portfolio market worth' : 'Portfolio value · incomplete'}</span>
-            <strong>${money(totalWorth)}</strong>
+            <strong>${tileMoney(totalWorth)}</strong>
           </div>
           <div>
             <span>${portfolio.gainComplete ? 'Total gain / loss' : `Known gain / loss (${portfolio.gainCount}/${portfolio.count})`}</span>
-            <strong class="${totalGain > 0 ? 'positive' : totalGain < 0 ? 'negative' : ''}">${totalGain == null ? '—' : `${totalGain >= 0 ? '+' : ''}${money(totalGain)}`}</strong>
+            <strong class="${totalGain > 0 ? 'positive' : totalGain < 0 ? 'negative' : ''}">${totalGain == null ? '—' : tileMoney(totalGain, true)}</strong>
           </div>
         </div>
         <div class="investment-list">
@@ -904,8 +915,8 @@ function planView() {
           ${s.planConfirmed === false ? `
             <div class="notice warn flow-banner">
               <div class="notice-copy">
-                <span class="step-pill">Step 1 of 2 · Customize your plan</span>
-                <strong>Make this cyclely plan yours, then click Save plan.</strong>
+                <span class="step-pill">Step 2 of 2 · Customize your plan</span>
+                <strong>Adjust your plan for this cycle, then select Save plan.</strong>
                 <p>Adjust your expected salary and bucket amounts below. You can add multiple buckets under any Bucket Type (like Investments or Bills), configure Bucket Type rules, and drag the self-adjusting spending sliders.</p>
               </div>
             </div>` : ''}
@@ -1057,7 +1068,7 @@ function planView() {
 
         <div class="plan-save" ${app.dirty || s.planConfirmed === false ? '' : 'hidden'}>
           <div>
-            <strong>${s.planConfirmed === false ? 'Step 1 complete? Save your plan to continue.' : 'You have unsaved changes to your monthly plan.'}</strong>
+            <strong>${s.planConfirmed === false ? 'Save your plan to finish setup.' : 'You have unsaved changes to your monthly plan.'}</strong>
             <p class="fine">Applies when you next fund a cycle. Existing funded budgets keep their snapshot.</p>
           </div>
           <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue →' : 'Save plan'}</button>
@@ -1074,7 +1085,16 @@ function billScheduleFields(c = {}) {
 }
 
 function priorityField(c = {}) {
-  return `<label class="field"><span>Funding priority</span><select name="priority"><option value="">Use bucket type priority</option>${[1,2,3,4].map(v => `<option value="${v}" ${c.priority === v ? 'selected' : ''}>${v}${v === 1 ? ' — first' : v === 4 ? ' — last' : ''}</option>`).join('')}</select></label>`;
+  return `<label class="field"><span>Funding priority</span><select name="priority"><option value="">Type default</option>${[1,2,3,4].map(v => `<option value="${v}" ${c.priority === v ? 'selected' : ''}>${v}${v === 1 ? ' — first' : v === 4 ? ' — last' : ''}</option>`).join('')}</select></label>`;
+}
+
+function planRuleSummary(c) {
+  return [
+    c.kind === 'flex' ? 'Self-adjusting % share' : ['bill', 'loan'].includes(c.type) ? `₹ per ${c.frequency || 'monthly'} payment` : 'Fixed ₹ / month',
+    c.rollover ? 'Rolls over unused cash' : 'Resets monthly',
+    c.capPaise != null ? `Cap ${money(c.capPaise)}` : '',
+    c.dueDay ? `Due day ${c.dueDay}` : ''
+  ].filter(Boolean).join(' · ');
 }
 
 function planRow(c) {
@@ -1087,13 +1107,6 @@ function planRow(c) {
   const showOnboardingPaid = app.data.settings.planConfirmed === false && ['bill', 'loan'].includes(behavior);
   const pctVal = fixed ? 0 : Number(c.percent ?? 0);
 
-  const metaParts = [
-    fixed ? (['bill', 'loan'].includes(behavior) ? `₹ per ${c.frequency || 'monthly'} payment` : 'Fixed ₹ / month') : 'Self-adjusting % share',
-    c.rollover ? 'Rolls over unused cash' : 'Resets monthly',
-    c.capPaise != null ? `Cap ${money(c.capPaise)}` : '',
-    c.dueDay ? `Due day ${c.dueDay}` : ''
-  ].filter(Boolean);
-
   const sameKindTypes = bucketTypes().filter(item => (item.kind === 'flex') === !fixed);
 
   return `
@@ -1102,11 +1115,11 @@ function planRow(c) {
         <span class="plan-icon" style="background:${esc(c.color || bt.color || '#23735f')}18">${esc(c.icon || bt.icon || '🏷️')}</span>
         <div class="plan-name">
           <input name="name" value="${esc(c.name || '')}" placeholder="Bucket name (e.g. ${behavior === 'investment' ? 'Nifty 50 SIP, PPF, Gold' : 'Name'})" maxlength="40" aria-label="Bucket name" required>
-          <small>${metaParts.join(' · ')}</small>
+          <small>${esc(planRuleSummary(c))}</small>
         </div>
         ${!fixed ? `
           <div class="plan-slider-wrap">
-            <button type="button" class="lock-btn" data-action="lock-percent" title="Lock or unlock this bucket's percentage" aria-label="Lock percentage">🔓</button>
+            <button type="button" class="lock-btn" data-action="lock-percent" title="Lock or unlock this bucket's percentage" aria-label="Lock percentage" aria-pressed="false">🔓</button>
             <input type="range" class="percent-slider" min="0" max="100" step="0.5" value="${esc(pctVal)}" aria-label="Percentage slider">
             <span class="plan-calc-rupees" data-plan-rupees></span>
           </div>` : ''}
@@ -1114,7 +1127,7 @@ function planRow(c) {
           <span>${fixed ? '₹' : '%'}</span>
           <input name="${fixed ? 'target' : 'percent'}" value="${fixed ? rupees(c.targetPaise || 0) : pctVal}" type="number" min="0" ${fixed ? 'step="10"' : 'max="100" step="1"'} inputmode="decimal" aria-label="${fixed ? 'Monthly amount' : 'Spending share'}" required>
         </div>
-        <button class="btn small ghost plan-opt-btn" type="button" data-action="row-options" aria-controls="${optionsId}" aria-expanded="${showOnboardingPaid ? 'true' : 'false'}" aria-label="Options for ${esc(c.name || 'bucket')}">Rules ▾</button>
+        <button class="btn small ghost plan-opt-btn" type="button" data-action="row-options" aria-controls="${optionsId}" aria-expanded="${showOnboardingPaid ? 'true' : 'false'}" aria-label="Options for ${esc(c.name || 'bucket')}">Rules ${showOnboardingPaid ? '▴' : '▾'}</button>
       </div>
       <details id="${optionsId}" ${showOnboardingPaid ? 'open' : ''}>
         <summary hidden>Options</summary>
@@ -1342,10 +1355,11 @@ function updatePlanTotal() {
     {label:'Investments', amount:investments, color:'#e54830'}
   ];
 
-  for (const row of $$('.plan-line[data-kind="flex"]', f)) {
-    const pct = Number($('[name=percent]', row)?.value || 0);
+  for (const [i, row] of $$('.plan-line', f).entries()) {
+    const c = p.categories[i];
+    $('.plan-name small', row).textContent = planRuleSummary(c);
     const preview = $('[data-plan-rupees]', row);
-    if (preview) preview.textContent = `≈ ${money(Math.round((spending * pct) / 100))} / mo`;
+    if (preview) preview.textContent = `≈ ${money(Math.round((spending * c.percent) / 100))} / mo`;
   }
 
   for (const section of $$('[data-bt-section]', f)) {
@@ -1378,7 +1392,7 @@ function updatePlanTotal() {
     <div class="plan-totals">
       ${split.map(part => `<div>
         <span class="row"><i style="background:${part.color}"></i>${part.label}</span>
-        <strong>${money(part.amount)}</strong>
+        <strong>${tileMoney(part.amount)}</strong>
         <small>${income ? Number((part.amount * 100 / income).toFixed(1)) + '% of salary' : '—'}</small>
       </div>`).join('')}
     </div>
@@ -1453,7 +1467,7 @@ function activityView() {
     </div>
     <div class="page-body">
       <div class="activity-tools">
-        <input type="search" data-control="search" value="${esc(app.search)}" placeholder="Search by description, bucket, or type…" aria-label="Search activity">
+        <input type="search" data-control="search" value="${esc(app.search)}" placeholder="Search activity…" aria-label="Search activity">
         <select data-control="filter" aria-label="Activity type">
           ${[
             ['all', 'All entries'],
@@ -1602,6 +1616,14 @@ function settingsView() {
 /* Modals: Bucket Types, Quick-Add Bucket, Transactions, Funding      */
 /* ------------------------------------------------------------------ */
 
+const behaviorHints = {
+  bill: 'Tracks the due date and whether each bill has been paid.',
+  loan: 'Tracks the due date and repayments for each loan.',
+  saving: 'Keeps cash in the bank toward a savings goal.',
+  investment: 'Tracks cash waiting to be invested, market value and gains or losses.',
+  spending: 'Splits the salary left after fixed commitments. Each bucket can count toward the daily guide.'
+};
+
 function openBucketType({ id, defaultKind } = {}) {
   const bt = id ? findBucketType(id) : null;
   const initialBehavior = bt?.behavior || (defaultKind === 'flex' ? 'spending' : 'investment');
@@ -1635,13 +1657,14 @@ function openBucketType({ id, defaultKind } = {}) {
         <span>Accounting &amp; planning behavior</span>
         <select name="behavior">
           ${[
-            ['bill', 'Fixed Monthly Bill — ₹ amount, tracks monthly bill due/paid status & due day'],
-            ['loan', 'Fixed Loan / EMI — ₹ amount, tracks monthly EMI transfers & due day'],
-            ['saving', 'Fixed Savings Goal — ₹ amount kept in bank, builds toward goal cap'],
-            ['investment', 'Fixed Investment Portfolio — ₹ amount set aside to invest, tracks market worth & gain/loss per bucket'],
-            ['spending', 'Flexible Everyday Spending — % share of remaining salary, included in Safe to Spend']
+            ['bill', 'Monthly bill · fixed ₹'],
+            ['loan', 'Loan / EMI · fixed ₹'],
+            ['saving', 'Savings goal · fixed ₹'],
+            ['investment', 'Investment · fixed ₹'],
+            ['spending', 'Everyday spending · %']
           ].map(([val, label]) => `<option value="${val}" ${val === initialBehavior ? 'selected' : ''}>${label}</option>`).join('')}
         </select>
+        <small class="fine" data-behavior-hint>${behaviorHints[initialBehavior]}</small>
       </label>
 
       <div class="bt-rules-box">
@@ -1656,10 +1679,10 @@ function openBucketType({ id, defaultKind } = {}) {
             <span>Funding priority when cash is short</span>
             <select name="priority">
               ${[
-                [1, '1 — Essential (Funded first)'],
-                [2, '2 — High priority (Core living)'],
-                [3, '3 — Medium (Savings & reserves)'],
-                [4, '4 — Standard (Investments & flexible)']
+                [1, '1 — Essential (first)'],
+                [2, '2 — High'],
+                [3, '3 — Medium'],
+                [4, '4 — Standard (last)']
               ].map(([val, label]) => `<option value="${val}" ${Number(bt?.priority || 2) === val ? 'selected' : ''}>${label}</option>`).join('')}
             </select>
           </label>
@@ -1722,7 +1745,7 @@ function openQuickAddBucket(preferredTypeId) {
       <label class="field">
         <span>Bucket type</span>
         <select name="bucketTypeId" data-control="quick-bt">
-          ${bts.map(bt => `<option value="${esc(bt.id)}" ${bt.id === initialBt?.id ? 'selected' : ''}>${esc(bt.icon)} ${esc(bt.name)} (${bt.kind === 'flex' ? '% of remaining salary' : 'Fixed ₹ / month'})</option>`).join('')}
+          ${bts.map(bt => `<option value="${esc(bt.id)}" ${bt.id === initialBt?.id ? 'selected' : ''}>${esc(bt.icon)} ${esc(bt.name)} (${bt.kind === 'flex' ? '%' : '₹'})</option>`).join('')}
         </select>
       </label>
       <div class="form-grid-icon-color">
@@ -1835,7 +1858,7 @@ function openTransaction({ id, categoryId, income = false, salary = false, adjus
         <input name="description" value="${esc(t?.description || (salary ? 'Salary' : ''))}" maxlength="120" placeholder="e.g. Lunch, petrol, rent" required>
       </label>
       <label class="field" data-field="category">
-        <span data-category-label>Bucket</span>
+        <span class="between"><span data-category-label>Bucket</span><small data-category-balance></small></span>
         <select name="categoryId" data-selected="${esc(category?.id || '')}"></select>
       </label>
       <p class="tx-helper" data-tx-helper></p>
@@ -1900,9 +1923,7 @@ function updateTransactionFields() {
 
   const catLabel = $('[data-category-label]', f);
   if (catLabel) {
-    catLabel.textContent = ['expense', 'refund'].includes(k)
-      ? 'Bucket'
-      : 'Investment, savings or loan bucket';
+    catLabel.textContent = ['expense', 'refund'].includes(k) ? 'Bucket' : 'Transfer bucket';
   }
 
   $('[data-field=category]', f).hidden = k === 'income';
@@ -1916,13 +1937,15 @@ function updateTransactionFields() {
     groups.get(btName).push(c);
   }
   select.innerHTML = '<option value="" disabled>Choose a bucket</option>' + [...groups.entries()].map(([gName, items]) =>
-    `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? ' (Paused; returns go to Unassigned)' : ` (${money(c.balancePaise)} in bucket)`}</option>`).join('')}</optgroup>`
+    `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? ' (Paused)' : c.id === selected ? '' : ` · ${money(c.balancePaise)}`}</option>`).join('')}</optgroup>`
   ).join('');
 
   select.value = allowed.some(c => c.id === selected) ? selected : '';
   if (select.dataset.selected !== select.value) f.elements.settled.checked = false;
   select.dataset.selected = select.value;
   const c = cat(select.value);
+  $('[data-category-balance]', f).textContent = !c ? '' : c.archived
+    ? 'Returns go to Unassigned' : `${money(c.balancePaise)} in bucket`;
   const bill = c && ['bill', 'loan'].includes(type(c)) && k !== 'income' && txMapping[k].direction === 'out';
   $('[data-field=settled]', f).hidden = !bill;
   if (bill) $('.tx-dates', f).open = true;
@@ -1963,9 +1986,14 @@ function updateTransactionWarning() {
   if (salary) {
     $('[data-salary]', f).hidden = k !== 'income';
     const period = salaryPeriodFor(date, app.data.settings);
-    $('[data-salary-preview]', f).textContent = period
-      ? `Start on ${shortDate(date)}. Next expected pay on ${shortDate(cycleStart(shiftPeriod(period), app.data.settings))}. Other income keeps your current cycle.`
-      : 'Choose the day you received your salary.';
+    const preview = $('[data-salary-preview]', f);
+    if (!starting) preview.textContent = 'Leave unchecked for other income.';
+    else if (!period) preview.textContent = 'Choose the day you received your salary.';
+    else if (date <= cycleStart(shiftPeriod(period, -1), app.data.settings)) {
+      preview.textContent = 'A cycle already covers this date. Check the salary date.';
+    } else {
+      preview.textContent = `Start on ${shortDate(date)}. Next expected pay on ${shortDate(cycleStart(shiftPeriod(period), app.data.settings))}.`;
+    }
   }
   f.elements.budgetPeriod.closest('label').hidden = Boolean(starting || old?.startsCycle);
   if (starting) $('.tx-dates', f).open = true;
@@ -2020,7 +2048,7 @@ function openFunding() {
     d.allocation ? `Top up ${monthName(app.period)}` : `Fund ${monthName(app.period)} budget`,
     `<form data-form="fund" novalidate>
       <label class="field">
-        <span>Which cycle are you funding?</span>
+        <span>Which cycle are you funding?${app.period === currentMonth() ? ' (Current)' : ''}</span>
         <select data-control="fund-month">${monthOptions(app.period, true)}</select>
       </label>
       <div class="fund-summary">
@@ -2074,16 +2102,16 @@ function openMove(toId, fromId, amount) {
     `<form data-form="move" novalidate>
       <div class="form-grid">
         <label class="field">
-          <span>Move from</span>
+          <span class="between">Move from <small data-from-balance></small></span>
           <select name="from">
-            ${sources.map(c => `<option value="${c.id}" ${c.id === from?.id ? 'selected' : ''}>${esc(c.name)} (${money(c.balancePaise)} available)</option>`).join('')}
+            ${sources.map(c => `<option value="${c.id}" ${c.id === from?.id ? 'selected' : ''}>${esc(c.name)} · ${money(c.balancePaise)}</option>`).join('')}
           </select>
         </label>
         <label class="field">
-          <span>Move to</span>
+          <span class="between">Move to <small data-to-balance></small></span>
           <select name="to">
             <option value="" ${to === '' ? 'selected' : ''}>Unassigned cash</option>
-            ${active().map(c => `<option value="${c.id}" ${c.id === to ? 'selected' : ''}>${esc(c.name)} (${money(c.balancePaise)})</option>`).join('')}
+            ${active().map(c => `<option value="${c.id}" ${c.id === to ? 'selected' : ''}>${esc(c.name)} · ${money(c.balancePaise)}</option>`).join('')}
           </select>
         </label>
       </div>
@@ -2097,7 +2125,22 @@ function openMove(toId, fromId, amount) {
     </form>`,
     fromId && !toId ? 'Choose a destination or cancel to keep this cash in ' + from.name + '. Your bank balance stays the same.' : 'Relabels money between buckets inside Khaata. Your real bank balance does not change.'
   );
+  updateMoveBalances();
   updateMoveWarning();
+}
+
+function updateMoveBalances() {
+  const f = $('[data-form=move]');
+  if (!f) return;
+  for (const select of [f.elements.from, f.elements.to]) {
+    const c = cat(select.value);
+    const amount = money(c?.balancePaise ?? app.data.derived.unallocatedPaise);
+    $(`[data-${select.name}-balance]`, f).textContent = select.name === 'from' ? `${amount} available` : amount;
+    // Keep balances in the list, with the selected balance above the field.
+    for (const option of select.options) {
+      option.label = option.selected ? c?.name || 'Unassigned cash' : option.text;
+    }
+  }
 }
 
 function updateMoveWarning() {
@@ -2468,6 +2511,7 @@ async function handleAction(el) {
       const locked = row.dataset.locked === 'true';
       row.dataset.locked = String(!locked);
       el.textContent = !locked ? '🔒' : '🔓';
+      el.setAttribute('aria-pressed', String(!locked));
       el.classList.toggle('is-locked', !locked);
       break;
     }
@@ -2494,6 +2538,7 @@ async function handleAction(el) {
       const details = el.closest('.plan-line').querySelector('details');
       details.open = !details.open;
       el.setAttribute('aria-expanded', String(details.open));
+      el.textContent = details.open ? 'Rules ▴' : 'Rules ▾';
       break;
     }
     case 'remove-row': {
@@ -2884,6 +2929,7 @@ document.addEventListener('change', async event => {
       const f = event.target.closest('[data-form=bucket-type]');
       const b = event.target.value;
       const isFlex = b === 'spending';
+      $('[data-behavior-hint]', f).textContent = behaviorHints[b];
       if ($('[data-bt-dueday]', f)) $('[data-bt-dueday]', f).hidden = !['bill', 'loan'].includes(b);
       if ($('[data-bt-surplus]', f)) $('[data-bt-surplus]', f).hidden = ['bill', 'spending'].includes(b);
       if ($('[data-bt-init-target]', f)) $('[data-bt-init-target]', f).hidden = isFlex;
@@ -2908,6 +2954,7 @@ document.addEventListener('change', async event => {
       updateTransactionWarning();
     }
     if (event.target.name === 'txType' || event.target.name === 'categoryId') updateTransactionFields();
+    if (event.target.name === 'from' || event.target.name === 'to') updateMoveBalances();
     if (event.target.name === 'from') updateMoveWarning();
     if (event.target.name === 'history') {
       const field = $('[data-opening-cost]');
