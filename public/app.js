@@ -123,16 +123,77 @@ function tileMoney(n, signed = false) {
   const text = (signed && n >= 0 ? '+' : '') + money(n);
   return `<span class="tile-money" style="--characters:${text.length}">${text}</span>`;
 }
-const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc', '🏷️':'tag', '↓':'in', '⇄':'activity', '◷':'clock', '•':'bank'};
+// Keep the saved symbols compatible with existing ledgers and backups.
+const bucketIcons = [
+  ['🏠', 'flat', 'Home'], ['🏦', 'bank', 'Bank'], ['🛡️', 'shield', 'Savings'],
+  ['📈', 'trend', 'Investment'], ['🛒', 'cart', 'Shopping'],
+  ['🚌', 'car', 'Transport'], ['👕', 'shirt', 'Clothes'], ['💻', 'laptop', 'Electronics'],
+  ['🎬', 'fun', 'Entertainment'], ['🧾', 'misc', 'Miscellaneous'],
+  ['🏷️', 'tag', 'Tag'], ['📅', 'calendar', 'Calendar'], ['◷', 'clock', 'Time'],
+  ['🔒', 'lock', 'Locked'], ['✓', 'check', 'Check'],
+  ['📊', 'wealth', 'Wealth'], ['🥧', 'plan', 'Budget'], ['↓', 'in', 'Income'],
+  ['↗', 'up', 'Expense'], ['⇄', 'activity', 'Transfer']
+];
+const symbols = Object.fromEntries(bucketIcons.map(([value, key]) => [value, key]));
+symbols['•'] = 'bank';
+
 function bucketSymbol(value, size = 20) {
   return Object.hasOwn(symbols, value) ? icon(symbols[value], size) : esc(value);
 }
 
 function iconField(value, name = 'icon') {
   return `<span class="icon-field">
-    <input name="${name}" value="${esc(value)}" maxlength="4" aria-label="Icon" ${name === 'icon' ? 'required' : ''}>
-    <span aria-hidden="true">${bucketSymbol(value)}</span>
+    <input type="hidden" name="${name}" value="${esc(value)}">
+    <button type="button" data-action="choose-icon" aria-haspopup="dialog" aria-label="Choose icon">
+      <span>${bucketSymbol(value)}</span>${icon('right', 14)}
+    </button>
   </span>`;
+}
+
+function chooseIcon(trigger) {
+  const input = trigger.previousElementSibling;
+  const picker = document.createElement('dialog');
+  picker.className = 'icon-picker';
+  picker.setAttribute('aria-label', 'Choose icon');
+  picker.innerHTML = `<form method="dialog">
+    <div class="between">
+      <h2>Choose icon</h2>
+      <button class="icon-btn" aria-label="Cancel" value="">${icon('close')}</button>
+    </div>
+    <div class="icon-choices">
+      ${bucketIcons.map(([value, key, label]) => `
+        <button value="${value}" title="${label}" aria-label="${label}" aria-pressed="${input.value === value}"
+          ${input.value === value ? 'autofocus' : ''}>${icon(key, 21)}</button>`).join('')}
+    </div>
+    <div class="row">
+      <input aria-label="Custom icon" placeholder="Custom emoji" maxlength="4"
+        value="${Object.hasOwn(symbols, input.value) ? '' : esc(input.value)}">
+      <button type="button" class="btn ghost">Use</button>
+    </div>
+  </form>`;
+  const custom = $('input', picker);
+  const use = () => {
+    if (custom.value.trim()) picker.close(custom.value.trim());
+    else custom.focus();
+  };
+  $('button[type=button]', picker).onclick = use;
+  custom.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      use();
+    }
+  };
+  picker.onclick = event => {
+    if (event.target === picker) picker.close();
+  };
+  picker.onclose = () => {
+    picker.remove();
+    if (!picker.returnValue || picker.returnValue === input.value) return;
+    input.value = picker.returnValue;
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  document.body.append(picker);
+  picker.showModal();
 }
 
 function bucketIcon(c) {
@@ -2527,6 +2588,9 @@ async function handleAction(el) {
       $('[name=name]', newRow)?.focus();
       break;
     }
+    case 'choose-icon':
+      chooseIcon(el);
+      break;
     case 'lock-percent': {
       const row = el.closest('.plan-line');
       const locked = row.dataset.locked === 'true';
@@ -2889,7 +2953,7 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('input', event => {
   if (event.target.matches('.icon-field input')) {
-    event.target.nextElementSibling.innerHTML = bucketSymbol(event.target.value);
+    $('button span', event.target.parentElement).innerHTML = bucketSymbol(event.target.value);
   }
   if (event.target.closest('#plan-form')) {
     syncOverflow(event.target.closest('#plan-form'),event.target);
@@ -2944,7 +3008,7 @@ document.addEventListener('change', async event => {
         $('[data-quick-daily]', f).hidden = !isFlex;
         f.elements.includeInDailyGuide.checked = !bt.defaultRollover;
         f.elements.icon.value = bt.icon || '🏷️';
-        f.elements.icon.nextElementSibling.innerHTML = bucketSymbol(f.elements.icon.value);
+        f.elements.icon.dispatchEvent(new Event('input', {bubbles: true}));
         f.elements.color.value = bt.color || '#23735f';
         f.elements.rollover.checked = Boolean(bt.defaultRollover);
         f.elements.cap.value = bt.defaultCapPaise != null ? rupees(bt.defaultCapPaise) : '';
@@ -3002,6 +3066,7 @@ document.addEventListener('change', async event => {
 });
 
 document.addEventListener('keydown', event => {
+  if (event.target.closest('.icon-picker')) return;
   if (event.key === 'Escape' && app.modal && !app.busy) close();
   if (event.key === 'Tab' && app.modal) {
     const nodes = $$('#modal-root button:not([disabled]), #modal-root input:not([disabled]), #modal-root select:not([disabled]), #modal-root summary').filter(el => el.getClientRects().length);

@@ -3070,27 +3070,73 @@ svg {
   vertical-align: -0.15em;
 }
 
-/* Show the saved symbol itself only while editing it. */
-.icon-field {
-  position: relative;
-}
-
-.icon-field input {
+.icon-field button,
+.icon-choices button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: 100%;
-}
-
-.icon-field > span {
-  display: none;
-}
-
-.icon-field input:not(:focus) + span {
-  position: absolute;
-  inset: 2px;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
+  min-height: 42px;
+  border: var(--border-ink);
+  border-radius: 6px;
+  color: var(--ink);
   background: var(--paper);
-  pointer-events: none;
+}
+
+.icon-field button span {
+  display: flex;
+  align-items: center;
+}
+
+.icon-field button > svg {
+  transform: rotate(90deg);
+}
+
+.icon-picker {
+  width: min(324px, calc(100% - 32px));
+  padding: 0;
+  border: var(--border-ink-2);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-md);
+  background: var(--cream);
+  color: var(--ink);
+}
+
+.icon-picker::backdrop {
+  background: rgba(12, 39, 27, 0.55);
+}
+
+.icon-picker form {
+  padding: 16px;
+}
+
+.icon-picker h2 {
+  margin: 0;
+  font: 800 24px/1 var(--font-display);
+  text-transform: uppercase;
+}
+
+.icon-choices {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.icon-field button:hover,
+.icon-choices button:hover {
+  background: var(--marigold-soft);
+}
+
+.icon-choices button[aria-pressed="true"] {
+  background: var(--marigold);
+  box-shadow: var(--shadow-sm);
+}
+
+.icon-picker input {
+  flex: 1;
+  font-size: 16px;
 }
 
 .plan-icon {
