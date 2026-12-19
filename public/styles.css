@@ -309,7 +309,6 @@ h1, h2, h3 {
   align-items: center;
   font: 700 11px/1 var(--font-mono);
   letter-spacing: 0.04em;
-  opacity: 0.78;
   white-space: nowrap;
 }
 
@@ -444,19 +443,13 @@ h1, h2, h3 {
 .btn.danger {
   color: var(--paper);
   border-color: var(--ink);
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   font-weight: 700;
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: var(--vermilion-deep);
+  background: var(--oxblood);
   color: var(--paper);
-}
-
-.btn.danger.small {
-  color: var(--paper);
-  background: var(--vermilion);
-  border-color: var(--ink);
 }
 
 .btn.danger.small:hover:not(:disabled) {
@@ -1116,7 +1109,7 @@ select optgroup {
 }
 
 .notice.danger {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   color: var(--paper);
 }
 
@@ -1616,7 +1609,7 @@ svg {
 }
 
 .action-tile.is-accent {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   border-color: var(--ink);
   color: var(--paper);
 }
@@ -1849,14 +1842,14 @@ svg {
 
 /* Overspent Envelope Alert State */
 .envelope-card.is-over .envelope-tab {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   border-top-color: var(--ink);
   border-color: var(--vermilion-deep);
   color: var(--paper);
 }
 
 .envelope-card.is-over .envelope-tab em {
-  color: rgba(255, 253, 247, 0.78);
+  color: inherit;
 }
 
 .envelope-card.is-over .envelope-tab::before {
@@ -1870,7 +1863,7 @@ svg {
 }
 
 /* Planned Purchase Envelope Subtle Distinction */
-.envelope-card.is-planned .envelope-tab {
+.envelope-card.is-planned:not(.is-over) .envelope-tab {
   background: var(--sand);
 }
 
@@ -2106,6 +2099,10 @@ svg {
   background: var(--ink) !important;
   color: var(--marigold) !important;
   border-color: var(--ink) !important;
+}
+
+.bucket-row.commitment.is-overdue .bucket-copy > small {
+  opacity: 1;
 }
 
 .commitment.is-overdue .negative,
@@ -2684,7 +2681,7 @@ svg {
 }
 
 .investment-actions [data-action="withdraw"]:hover {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   color: var(--paper);
 }
 
@@ -2884,7 +2881,7 @@ svg {
   align-items: flex-start;
   justify-content: space-between;
   gap: 18px;
-  padding: 18px 22px;
+  padding: 18px 20px;
   border-bottom: var(--border-ink-2);
   background: var(--marigold);
   color: var(--ink);
@@ -2912,7 +2909,7 @@ svg {
 }
 
 .plan-section[data-behavior="spending"] .plan-section-head {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   color: var(--paper);
 }
 
@@ -2924,15 +2921,8 @@ svg {
   margin-bottom: 4px;
 }
 
-.plan-type-icon {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 5px;
-  border: 1.5px solid currentColor;
-  background: rgba(255, 255, 255, 0.16) !important;
-  font-size: 15px;
+.plan-section-title .bucket-icon {
+  background: var(--paper);
 }
 
 .plan-section-head h3 {
@@ -2945,8 +2935,7 @@ svg {
 
 .plan-section-head p {
   margin: 3px 0 0;
-  font-size: 12.5px;
-  opacity: 0.85;
+  font-size: 13px;
   color: inherit;
 }
 
@@ -2971,9 +2960,8 @@ svg {
   padding: 0 9px;
   border: 1px solid currentColor;
   border-radius: 4px;
-  font: 700 10.5px/1 var(--font-mono);
+  font: 700 11px/1 var(--font-mono);
   text-transform: uppercase;
-  opacity: 0.88;
 }
 
 .rule-badge-row {
@@ -2990,15 +2978,20 @@ svg {
   border: 1px solid currentColor;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.12);
-  font: 700 10px/1.1 var(--font-mono);
-  opacity: 0.9;
+  font: 700 11px/1.25 var(--font-mono);
+}
+
+.plan-section[data-behavior="spending"] .rule-badge {
+  background: transparent;
 }
 
 .plan-section-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   flex: none;
+  max-width: 100%;
 }
 
 .plan-section-head .btn.ghost {
@@ -3069,6 +3062,35 @@ svg {
 
 .plan-line.is-fixed-line .plan-line-main {
   grid-template-columns: 36px minmax(0, 1fr) 160px auto;
+}
+
+.modal-head h2 svg,
+.kv dd svg,
+.plan-summary .hint svg {
+  vertical-align: -0.15em;
+}
+
+/* Show the saved symbol itself only while editing it. */
+.icon-field {
+  position: relative;
+}
+
+.icon-field input {
+  width: 100%;
+}
+
+.icon-field > span {
+  display: none;
+}
+
+.icon-field input:not(:focus) + span {
+  position: absolute;
+  inset: 2px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: var(--paper);
+  pointer-events: none;
 }
 
 .plan-icon {
@@ -3512,6 +3534,10 @@ svg {
 .bt-settings-row[data-behavior="investment"] { border-left-color: var(--ink); }
 .bt-settings-row[data-behavior="spending"] { border-left-color: var(--vermilion); }
 
+.bt-settings-row .rule-badge-row {
+  margin-top: 4px;
+}
+
 .bt-settings-row .rule-badge {
   background: var(--paper);
   border-color: var(--line-strong);
@@ -3746,7 +3772,7 @@ svg {
 }
 
 .sticker-pill.is-vermilion {
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   color: var(--paper);
   margin-top: 12px;
   transform: rotate(1.5deg);
@@ -4313,7 +4339,7 @@ svg {
 
 .toast.error {
   border-left-color: var(--marigold);
-  background: var(--vermilion);
+  background: var(--vermilion-deep);
   color: var(--paper);
 }
 
@@ -4523,6 +4549,13 @@ details[open] > summary::after {
   }
   .plan-advanced-head .field {
     width: 100%;
+  }
+  .plan-section-head {
+    padding: 14px;
+    gap: 12px;
+  }
+  .plan-line > details[open] {
+    padding-inline: 14px;
   }
   .plan-section-head,
   .panel-head,

@@ -68,6 +68,16 @@ const catBucketTypeId = c => {
 const catBucketType = c => findBucketType(catBucketTypeId(c)) || { id: type(c), name: type(c), behavior: type(c), kind: c.kind || 'fixed', icon: c.icon || '🏷️', color: c.color || '#23735f' };
 
 const icons = {
+  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>',
+  unlock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0M12 14v3"/>',
+  tag: '<path d="M3 3h9l10 10-9 9L3 12z"/><circle cx="8" cy="8" r="1.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  backup: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+  upload: '<path d="M12 15V3M7 8l5-5 5 5M4 16v5h16v-5"/>',
+  reset: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
   home: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
   plan: '<path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9.4 9.4 0 0 0-8-8Z"/>',
   activity: '<path d="M3 7h17l-4-4M21 17H4l4 4"/>',
@@ -113,11 +123,21 @@ function tileMoney(n, signed = false) {
   const text = (signed && n >= 0 ? '+' : '') + money(n);
   return `<span class="tile-money" style="--characters:${text.length}">${text}</span>`;
 }
-const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc'};
+const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc', '🏷️':'tag', '↓':'in', '⇄':'activity', '◷':'clock', '•':'bank'};
+function bucketSymbol(value, size = 20) {
+  return Object.hasOwn(symbols, value) ? icon(symbols[value], size) : esc(value);
+}
+
+function iconField(value, name = 'icon') {
+  return `<span class="icon-field">
+    <input name="${name}" value="${esc(value)}" maxlength="4" aria-label="Icon" ${name === 'icon' ? 'required' : ''}>
+    <span aria-hidden="true">${bucketSymbol(value)}</span>
+  </span>`;
+}
+
 function bucketIcon(c) {
-  const symbol = Object.hasOwn(symbols, c.icon) && symbols[c.icon];
   const color = /^#[a-f0-9]{6}$/i.test(c.color) ? c.color : 'var(--green)';
-  return '<span class="bucket-icon" aria-hidden="true" style="--tint:' + color + '">' + (symbol ? icon(symbol, 20) : esc(c.icon)) + '</span>';
+  return '<span class="bucket-icon" aria-hidden="true" style="--tint:' + color + '">' + bucketSymbol(c.icon) + '</span>';
 }
 
 const button = (label, action, attrs = '', style = 'ghost') =>
@@ -174,7 +194,7 @@ function toast(message, error = false) {
 }
 
 let previousFocus;
-function modal(title, body, subtitle = '') {
+function modal(title, body, subtitle = '', titleIcon = '') {
   if (!app.modal) previousFocus = document.activeElement;
   app.modal = true;
   $('#modal-root').innerHTML = `
@@ -182,10 +202,10 @@ function modal(title, body, subtitle = '') {
       <section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <div class="modal-head">
           <div>
-            <h2>${esc(title)}</h2>
+            <h2>${titleIcon ? bucketSymbol(titleIcon, 22) + ' ' : ''}${esc(title)}</h2>
             ${subtitle ? `<p class="modal-sub">${esc(subtitle)}</p>` : ''}
           </div>
-          <button class="icon-btn" type="button" data-action="close" aria-label="Close">×</button>
+          <button class="icon-btn" type="button" data-action="close" aria-label="Close">${icon('close', 18)}</button>
         </div>
         <div class="modal-body">${body}</div>
       </section>
@@ -272,7 +292,7 @@ function setupView() {
             <strong>Starting mid-month?</strong>
             <p>Your current bank balance already reflects earlier transactions. On the next screen, you can mark any bills you’ve already paid this cycle so they aren’t counted twice.</p>
           </div>
-          <button class="btn primary wide" type="submit">Continue to monthly plan →</button>
+          <button class="btn primary wide" type="submit">Continue to monthly plan ${icon('arrow', 16)}</button>
         </form>
         <div class="setup-alt">
           ${button('Or explore with sample data first', 'demo', '', 'ghost small')}
@@ -960,7 +980,7 @@ function planView() {
                   <div>
                     <div class="plan-section-title">
                       <span class="band-index">${indexTag(idx)}</span>
-                      <span class="plan-type-icon" style="background:${esc(bt.color || '#133a29')}24">${esc(bt.icon || '🏷️')}</span>
+                      ${bucketIcon(bt)}
                       <h3>${esc(bt.name)}</h3>
                       <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
                       <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
@@ -969,7 +989,7 @@ function planView() {
                     <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
                   </div>
                   <div class="plan-section-actions">
-                    ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
+                    ${button(icon('settings', 15) + 'Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
                     ${button(`+ Add bucket`, 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
                   </div>
                 </div>
@@ -986,7 +1006,7 @@ function planView() {
               <div>
                 <span class="step-pill">02 · Percentage shares</span>
                 <h2>Spending buckets</h2>
-                <p>Drag any slider or type a percentage—the other unlocked spending buckets automatically rebalance so the total stays at 100%. Click 🔒 to lock a bucket’s share.</p>
+                <p>Drag any slider or type a percentage—the other unlocked spending buckets automatically rebalance so the total stays at 100%. Use the lock button to keep a bucket’s share fixed.</p>
               </div>
               <div class="plan-section-actions">
                 ${button('Split evenly', 'even-percents', '', 'small ghost')}
@@ -1003,7 +1023,7 @@ function planView() {
                   <div>
                     <div class="plan-section-title">
                       <span class="band-index">${indexTag(fixedTypes.length + idx)}</span>
-                      <span class="plan-type-icon" style="background:${esc(bt.color || '#e54830')}24">${esc(bt.icon || '🛒')}</span>
+                      ${bucketIcon(bt)}
                       <h3>${esc(bt.name)}</h3>
                       <span class="plan-count" data-bt-count="${esc(bt.id)}">${items.length} bucket${items.length === 1 ? '' : 's'}</span>
                       <span class="plan-type-subtotal" data-bt-subtotal="${esc(bt.id)}"></span>
@@ -1012,7 +1032,7 @@ function planView() {
                     <div class="rule-badge-row">${bucketTypeRulesBadges(bt)}</div>
                   </div>
                   <div class="plan-section-actions">
-                    ${button('⚙ Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
+                    ${button(icon('settings', 15) + 'Type rules', 'open-bucket-type', `data-id="${esc(bt.id)}"`, 'small ghost')}
                     ${button('+ Add bucket', 'add-row', `data-type="${esc(bt.id)}"`, 'small primary')}
                   </div>
                 </div>
@@ -1071,7 +1091,7 @@ function planView() {
             <strong>${s.planConfirmed === false ? 'Save your plan to finish setup.' : 'You have unsaved changes to your monthly plan.'}</strong>
             <p class="fine">Applies when you next fund a cycle. Existing funded budgets keep their snapshot.</p>
           </div>
-          <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue →' : 'Save plan'}</button>
+          <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue' + icon('arrow', 16) : 'Save plan'}</button>
         </div>
       </div>
     </form>`;
@@ -1112,14 +1132,14 @@ function planRow(c) {
   return `
     <div class="plan-line ${fixed ? 'is-fixed-line' : 'is-flex-line'}" data-cat="${esc(c.id || '')}" data-type="${esc(behavior)}" data-bucket-type="${esc(bt.id)}" data-kind="${fixed ? 'fixed' : 'flex'}" data-locked="false" data-icon="${esc(c.icon || bt.icon || '🏷️')}" data-color="${esc(c.color || bt.color || '#23735f')}">
       <div class="plan-line-main">
-        <span class="plan-icon" style="background:${esc(c.color || bt.color || '#23735f')}18">${esc(c.icon || bt.icon || '🏷️')}</span>
+        <span class="plan-icon" style="background:${esc(c.color || bt.color || '#23735f')}18">${bucketSymbol(c.icon || bt.icon || '🏷️')}</span>
         <div class="plan-name">
           <input name="name" value="${esc(c.name || '')}" placeholder="Bucket name (e.g. ${behavior === 'investment' ? 'Nifty 50 SIP, PPF, Gold' : 'Name'})" maxlength="40" aria-label="Bucket name" required>
           <small>${esc(planRuleSummary(c))}</small>
         </div>
         ${!fixed ? `
           <div class="plan-slider-wrap">
-            <button type="button" class="lock-btn" data-action="lock-percent" title="Lock or unlock this bucket's percentage" aria-label="Lock percentage" aria-pressed="false">🔓</button>
+            <button type="button" class="lock-btn" data-action="lock-percent" title="Lock or unlock this bucket's percentage" aria-label="Lock percentage" aria-pressed="false">${icon('unlock', 17)}</button>
             <input type="range" class="percent-slider" min="0" max="100" step="0.5" value="${esc(pctVal)}" aria-label="Percentage slider">
             <span class="plan-calc-rupees" data-plan-rupees></span>
           </div>` : ''}
@@ -1135,7 +1155,7 @@ function planRow(c) {
           <div class="plan-options-grid">
             <label class="field small-field">
               <span>Icon</span>
-              <input name="rowIcon" value="${esc(c.icon || bt.icon || '🏷️')}" maxlength="4" aria-label="Icon">
+              ${iconField(c.icon || bt.icon || '🏷️', 'rowIcon')}
             </label>
             <label class="field small-field">
               <span>Color</span>
@@ -1145,7 +1165,7 @@ function planRow(c) {
               <label class="field">
                 <span>Bucket type</span>
                 <select name="rowBucketType">
-                  ${sameKindTypes.map(item => `<option value="${esc(item.id)}" ${item.id === bt.id ? 'selected' : ''}>${esc(item.icon)} ${esc(item.name)}</option>`).join('')}
+                  ${sameKindTypes.map(item => `<option value="${esc(item.id)}" ${item.id === bt.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}
                 </select>
               </label>` : ''}
             ${priorityField(c)}
@@ -1381,7 +1401,7 @@ function updatePlanTotal() {
 
   const shareDiff = Number((100 - share).toFixed(2));
   const shareHint = shareValid
-    ? '✓ Self-balanced at 100%'
+    ? icon('check', 14) + ' Self-balanced at 100%'
     : shareDiff > 0
       ? `Add ${shareDiff}% more to reach 100%`
       : `Reduce by ${Math.abs(shareDiff)}% to reach 100%`;
@@ -1524,7 +1544,7 @@ function settingsView() {
       <div class="settings-grid">
         <section class="panel settings-card settings-card-wide">
           <div class="settings-card-head">
-            <span class="settings-icon">⊞</span>
+            <span class="settings-icon">${icon('home', 20)}</span>
             <div class="settings-copy">
               <h2>Bucket types (${bts.length})</h2>
               <p>Set how each group is funded, when bills are due and what happens to unused money.</p>
@@ -1553,22 +1573,22 @@ function settingsView() {
 
         <section class="panel settings-card settings-backup">
           <div class="settings-card-head">
-            <span class="settings-icon">◫</span>
+            <span class="settings-icon">${icon('backup', 20)}</span>
             <div>
               <h2>Backups &amp; Balance Sync</h2>
               <p>Export your ledger as JSON, restore a backup, or verify your bank balance.</p>
             </div>
           </div>
           <div class="settings-buttons">
-            <a class="btn ghost" href="/api/export">↓ Download JSON backup</a>
-            <label class="btn ghost">↑ Restore from backup file<input id="restore-file" type="file" accept=".json" hidden></label>
-            ${button('✓ Match bank balance', 'reconcile')}
+            <a class="btn ghost" href="/api/export">${icon('download', 16)} Download JSON backup</a>
+            <label class="btn ghost">${icon('upload', 16)} Restore from backup file<input id="restore-file" type="file" accept=".json" hidden></label>
+            ${button(icon('check', 16) + 'Match bank balance', 'reconcile')}
           </div>
         </section>
 
         <section class="panel settings-card settings-guide">
           <div class="settings-card-head">
-            <span class="settings-icon">?</span>
+            <span class="settings-icon">${icon('help', 20)}</span>
             <div>
               <h2>Guide &amp; Rules</h2>
               <p>Learn how planning, monthly funding, rollovers, and balance corrections work.</p>
@@ -1579,7 +1599,7 @@ function settingsView() {
 
         <details class="panel settings-card settings-accordion settings-webhook">
           <summary>
-            <span class="settings-icon">↗</span>
+            <span class="settings-icon">${icon('up', 20)}</span>
             <span>
               <strong>Automatic bank / UPI alerts</strong>
               <small>Optional local webhook for SMS or notification forwarders.</small>
@@ -1594,7 +1614,7 @@ function settingsView() {
 
         <details class="panel settings-card settings-accordion settings-danger">
           <summary>
-            <span class="settings-icon">○</span>
+            <span class="settings-icon">${icon('reset', 20)}</span>
             <span>
               <strong>Reset or load example data</strong>
               <small>Try the sample ledger or wipe all data to start fresh.</small>
@@ -1640,7 +1660,7 @@ function openBucketType({ id, defaultKind } = {}) {
         </label>
         <label class="field">
           <span>Icon</span>
-          <input name="icon" value="${esc(bt?.icon || (initialBehavior === 'spending' ? '🛒' : '📈'))}" maxlength="4" required>
+          ${iconField(bt?.icon || (initialBehavior === 'spending' ? '🛒' : '📈'))}
         </label>
         <label class="field">
           <span>Color</span>
@@ -1745,7 +1765,7 @@ function openQuickAddBucket(preferredTypeId) {
       <label class="field">
         <span>Bucket type</span>
         <select name="bucketTypeId" data-control="quick-bt">
-          ${bts.map(bt => `<option value="${esc(bt.id)}" ${bt.id === initialBt?.id ? 'selected' : ''}>${esc(bt.icon)} ${esc(bt.name)} (${bt.kind === 'flex' ? '%' : '₹'})</option>`).join('')}
+          ${bts.map(bt => `<option value="${esc(bt.id)}" ${bt.id === initialBt?.id ? 'selected' : ''}>${esc(bt.name)} (${bt.kind === 'flex' ? '%' : '₹'})</option>`).join('')}
         </select>
       </label>
       <div class="form-grid-icon-color">
@@ -1755,7 +1775,7 @@ function openQuickAddBucket(preferredTypeId) {
         </label>
         <label class="field">
           <span>Icon</span>
-          <input name="icon" value="${esc(initialBt?.icon || '🏷️')}" maxlength="4" required>
+          ${iconField(initialBt?.icon || '🏷️')}
         </label>
         <label class="field">
           <span>Color</span>
@@ -1937,7 +1957,7 @@ function updateTransactionFields() {
     groups.get(btName).push(c);
   }
   select.innerHTML = '<option value="" disabled>Choose a bucket</option>' + [...groups.entries()].map(([gName, items]) =>
-    `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? ' (Paused)' : c.id === selected ? '' : ` · ${money(c.balancePaise)}`}</option>`).join('')}</optgroup>`
+    `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)}${c.archived ? ' (Paused)' : c.id === selected ? '' : ` · ${money(c.balancePaise)}`}</option>`).join('')}</optgroup>`
   ).join('');
 
   select.value = allowed.some(c => c.id === selected) ? selected : '';
@@ -2182,7 +2202,7 @@ function openBucket(id) {
       : c.balancePaise;
 
   modal(
-    `${c.icon || ''} ${c.name}`.trim(),
+    c.name,
     `<div class="bucket-modal-summary">
        <div>
          <span class="eyebrow">${esc(bt.name)} · ${headlineLabel}</span>
@@ -2191,11 +2211,11 @@ function openBucket(id) {
        <div class="bucket-quick-actions">
          ${button(c.archived ? 'Record withdrawal' : t === 'spending' ? '+ Log expense' : ['bill', 'loan'].includes(t) ? 'Pay bill / EMI' : t === 'investment' ? 'Record SIP / invest' : 'Log transfer', c.archived ? 'withdraw' : 'expense', `data-id="${id}"`, 'primary small')}
          ${t === 'investment' ? button('Update worth / prior cost', 'worth', `data-id="${id}"`, 'ghost small') : ''}
-         ${button('⇄ Move money', 'move', `data-to="${id}"`, 'ghost small')}
+         ${button(icon('activity', 16) + 'Move money', 'move', `data-to="${id}"`, 'ghost small')}
        </div>
      </div>
      <dl class="kv">
-       <div><dt>Bucket type</dt><dd>${esc(bt.icon)} ${esc(bt.name)}</dd></div>
+       <div><dt>Bucket type</dt><dd>${bucketSymbol(bt.icon, 16)} ${esc(bt.name)}</dd></div>
        ${t === 'investment' ? `
          <div><dt>Cash awaiting transfer</dt><dd>${money(c.balancePaise)}</dd></div>
          <div><dt>Total invested (principal put in)</dt><dd>${money(invNet)}</dd></div>
@@ -2213,7 +2233,7 @@ function openBucket(id) {
        <form class="bill-status-form" data-form="saving-opening" data-id="${id}" novalidate>
          <h3>Check external savings balance</h3>
          ${amountField('Current amount held outside your tracked bank', 'openingSaved', rupees(c.externalSavedPaise ?? c.openingSavedPaise ?? 0), false, '0')}
-         <p class="fine">If part of your current bank balance belongs to ${esc(c.name)}, use <strong>⇄ Move money</strong> to move it from Unassigned. Transfers and withdrawals update external savings automatically. Use this field to set or correct the external balance; older transfers are not added again.</p>
+         <p class="fine">If part of your current bank balance belongs to ${esc(c.name)}, use <strong>Move money</strong> to move it from Unassigned. Transfers and withdrawals update external savings automatically. Use this field to set or correct the external balance; older transfers are not added again.</p>
          ${actions('Save external amount')}
        </form>` : ''}
      ${commitment && ['bill', 'loan'].includes(t) ? `
@@ -2246,7 +2266,8 @@ function openBucket(id) {
                <strong class="${tx.direction === 'in' ? 'positive' : ''}">${tx.direction === 'in' ? '+' : '−'}${money(tx.amountPaise)}</strong>
              </button>`).join('')}
          </div>
-       </div>` : ''}`
+       </div>` : ''}`,
+    '', c.icon
   );
 }
 
@@ -2336,7 +2357,7 @@ function help() {
     </details>
     <details>
       <summary>Self-adjusting spending sliders</summary>
-      <p>In Everyday Spending, dragging a slider or typing a percentage automatically rebalances the other unlocked spending buckets so the total is always 100%. Click the lock icon (🔒) on any row to hold its percentage fixed while adjusting others.</p>
+      <p>In Everyday Spending, dragging a slider or typing a percentage automatically rebalances the other unlocked spending buckets so the total is always 100%. Click the lock button on any row to hold its percentage fixed while adjusting others.</p>
     </details>
     <details>
       <summary>Log transaction vs. Move money</summary>
@@ -2510,7 +2531,7 @@ async function handleAction(el) {
       const row = el.closest('.plan-line');
       const locked = row.dataset.locked === 'true';
       row.dataset.locked = String(!locked);
-      el.textContent = !locked ? '🔒' : '🔓';
+      el.innerHTML = icon(locked ? 'unlock' : 'lock', 17);
       el.setAttribute('aria-pressed', String(!locked));
       el.classList.toggle('is-locked', !locked);
       break;
@@ -2867,6 +2888,9 @@ document.addEventListener('submit', async event => {
 });
 
 document.addEventListener('input', event => {
+  if (event.target.matches('.icon-field input')) {
+    event.target.nextElementSibling.innerHTML = bucketSymbol(event.target.value);
+  }
   if (event.target.closest('#plan-form')) {
     syncOverflow(event.target.closest('#plan-form'),event.target);
     const row = event.target.closest('.plan-line');
@@ -2876,7 +2900,7 @@ document.addEventListener('input', event => {
     if (row && event.target.name === 'rowIcon') {
       row.dataset.icon = event.target.value.trim() || '🏷️';
       const iconEl = $('.plan-icon', row);
-      if (iconEl) iconEl.textContent = row.dataset.icon;
+      if (iconEl) iconEl.innerHTML = bucketSymbol(row.dataset.icon);
     }
     if (row && event.target.name === 'rowColor') {
       row.dataset.color = event.target.value;
@@ -2920,6 +2944,7 @@ document.addEventListener('change', async event => {
         $('[data-quick-daily]', f).hidden = !isFlex;
         f.elements.includeInDailyGuide.checked = !bt.defaultRollover;
         f.elements.icon.value = bt.icon || '🏷️';
+        f.elements.icon.nextElementSibling.innerHTML = bucketSymbol(f.elements.icon.value);
         f.elements.color.value = bt.color || '#23735f';
         f.elements.rollover.checked = Boolean(bt.defaultRollover);
         f.elements.cap.value = bt.defaultCapPaise != null ? rupees(bt.defaultCapPaise) : '';
