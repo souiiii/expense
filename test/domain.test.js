@@ -865,7 +865,9 @@ test('an investment withdrawal does not undo the month investment tick', () => {
   assert.equal(status.get('invest').paidPaise, 0);
 });
 
-test('investment summary tracks put in, took out, worth and gain', () => {
+test('investment summary tracks put in, took out, worth and gain', t => {
+  // The October view must only include valuations recorded by October month-end.
+  t.mock.timers.enable({apis: ['Date'], now: new Date('2026-10-30T12:00:00+05:30')});
   const state = funded();
   updateInvestmentHistory(state, 'invest', 0);
   addTransaction(state, {

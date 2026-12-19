@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 240" preserveAspectRatio="none">
+<defs>
+<linearGradient id="fade">
+<stop stop-color="#123f35"/>
+<stop stop-color="#123f35" offset=".11"/>
+<stop stop-color="#123f35" stop-opacity="0" offset=".93"/>
+</linearGradient>
+<linearGradient id="sky" x1="0" x2=".7" y1="0" y2="1">
+<stop stop-color="#143f35"/>
+<stop offset=".78" stop-color="#588978"/>
+<stop offset="1" stop-color="#acc6a2"/>
+</linearGradient>
+</defs>
+<path fill="url(#sky)" d="M0 0h420v240H0z"/>
+<circle cx="313" cy="86" r="35" fill="#f3d691"/>
+<path fill="#93b49b" d="M65 117Q130 45 242 95T420 72V240H0Z"/>
+<path fill="#6ea087" d="M15 172Q107 104 216 130T420 88V240H0Z"/>
+<path fill="#427e68" d="M0 191C132 193 170 104 256 122S348 152 420 123V240H0Z"/>
+<path fill="#245e50" d="M0 202Q100 164 200 182T420 133V240H0Z"/>
+<path fill="#154e43" d="M0 188C177 148 204 239 420 162V240H0Z"/>
+<path fill="#0e372f" d="M0 238C125 214 280 233 420 179V240H0Z"/>
+<path d="M209 53q5-3 11 3 3-7 9-7m13-16q5-2 9 3 4-6 9-5m-13 37q4-1 7 3 2-5 6-5" fill="none" stroke="#e0edce" stroke-linecap="round" stroke-width="1.45"/>
+<path fill="url(#fade)" d="M0 0h420v240H0z"/>
+</svg>

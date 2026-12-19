@@ -53,7 +53,7 @@ test('unpaid rent carries into next month instead of becoming surplus',()=>{
 test('a variable bill can settle below budget and a refund reopens it',()=>{
  const s=state();category(s,'rent').targetPaise=P(2500);allocateMonth(s,'2026-10');tx(s,'rent',1800);
  settleBill(s,'rent',{period:'2026-10',amountPaise:P(1800),settled:true});assert.equal(commitment(s,'rent').status,'done');
- tx(s,'rent',500,{date:todayString(),direction:'in'});assert.equal(commitment(s,'rent').status,'partial');assert.equal(commitment(s,'rent').remainingPaise,P(500));
+ tx(s,'rent',500,{date:todayString(),budgetPeriod:'2026-10',direction:'in'});assert.equal(commitment(s,'rent').status,'partial');assert.equal(commitment(s,'rent').remainingPaise,P(500));
 });
 
 test('bills already included in opening balance are not funded or charged twice',()=>{
@@ -67,7 +67,7 @@ test('a late payment covers its chosen bill month without consuming the new bill
 });
 
 test('savings status follows money moved out of the goal, including a capped goal',()=>{
- const s=state();allocateMonth(s,'2026-10');moveBetweenEnvelopes(s,{fromCategoryId:'emergency',toCategoryId:'fun',amountPaise:P(13000)});
+ const s=state();allocateMonth(s,'2026-10');moveBetweenEnvelopes(s,{period:'2026-10',fromCategoryId:'emergency',toCategoryId:'fun',amountPaise:P(13000)});
  assert.equal(commitment(s,'emergency').paidPaise,0);assert.equal(commitment(s,'emergency').status,'due');
  const capped=state();category(capped,'emergency').capPaise=P(13000);allocateMonth(capped,'2026-09');tx(capped,null,100000,{date:'2026-10-01',direction:'in'});allocateMonth(capped,'2026-10');
  assert.equal(commitment(capped,'emergency').fundedPaise,0);assert.equal(commitment(capped,'emergency').status,'at-goal');

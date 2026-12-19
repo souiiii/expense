@@ -1,10 +1,11 @@
+import { shiftPeriod, cycleStart } from './public/schedule.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { paymentTotal, replayBudgets } from './lib/budget.js';
+import { ledgerSchedule, paymentTotal, replayBudgets } from './lib/budget.js';
 import { createStore } from './lib/store.js';
 import { createCloudSync } from './lib/cloud-sync.js';
 import { createState, createDemoState, fitDefaultsToIncome } from './lib/seed.js';
@@ -22,7 +23,7 @@ import {
   guessCategoryId,
   isValidDate,
   moveBetweenEnvelopes,
-  periodOf,
+  budgetPeriodOf,
   reconcileBalance,
   rotateIngestToken,
   rupeesText,
@@ -32,6 +33,7 @@ import {
   todayString,
   undoAllocation,
   updateTransaction,
+  validateOverflow,
   updateInvestmentValue,
   updateSavingOpening,
 } from './lib/domain.js';
@@ -122,6 +124,18 @@ function validateImportedState(data) {
     throw new AppError('INVALID_BACKUP', 'That backup is missing settings, buckets, transactions or divisions.', 400);
   }
   const settings = data.settings;
+  // These are computed for the browser and must never override the ledger.
+  delete settings.salaryStarts;
+  delete settings.openCycle;
+  delete settings.asOf;
+  const validDay = day => Number.isInteger(day) && day >= 1 && day <= 31;
+  if ((settings.paydayCycles != null && typeof settings.paydayCycles !== 'boolean') ||
+      (settings.paydayCycles && !validDay(settings.paydayDay)) ||
+      (settings.paydayHistory != null && (!Array.isArray(settings.paydayHistory) ||
+        settings.paydayHistory.some((entry, i, list) => !entry || !validDay(entry.day) ||
+          !/^\d{4}-(0[1-9]|1[0-2])$/.test(entry.from) || (i && entry.from <= list[i - 1].from))))) {
+    throw new AppError('INVALID_BACKUP', 'The payday schedule is invalid.');
+  }
   if (!Number.isSafeInteger(settings.monthlyIncomePaise) || settings.monthlyIncomePaise < 1) {
     throw new AppError('INVALID_BACKUP', 'The backup has an invalid monthly salary.', 400);
   }
@@ -173,6 +187,7 @@ function validateImportedState(data) {
     throw new AppError('INVALID_BACKUP', 'The backup has no buckets.', 400);
   }
 
+  validateOverflow(settings, data.categories);
   const transactionIds = new Set();
   for (const transaction of data.transactions) {
     if (
@@ -210,6 +225,23 @@ function validateImportedState(data) {
     }
   }
 
+  const receipts = new Set();
+  for (const t of data.transactions) {
+    if ((t.startsCycle != null && typeof t.startsCycle !== 'boolean') ||
+        (t.periodPinned != null && typeof t.periodPinned !== 'boolean')) throw new AppError('INVALID_BACKUP', 'Invalid cycle selection.');
+    if (!t.startsCycle) continue;
+    if (!settings.paydayCycles || !t.budgetPeriod || t.kind !== 'income' || t.direction !== 'in' || receipts.has(t.budgetPeriod))
+      throw new AppError('INVALID_BACKUP', 'Each salary cycle needs one unique income entry.');
+    receipts.add(t.budgetPeriod);
+  }
+  const schedule = ledgerSchedule({...data, allocations:[]});
+  for (const period of receipts) {
+    const date = cycleStart(period, schedule);
+    if (date <= cycleStart(shiftPeriod(period, -1), schedule) || date >= cycleStart(shiftPeriod(period), schedule) ||
+        date.slice(0,7) < shiftPeriod(period,-1) || date.slice(0,7) > shiftPeriod(period))
+      throw new AppError('INVALID_BACKUP', 'Salary dates must be in cycle order.');
+  }
+
   for (const t of data.transactions.filter(t => t.reversalOf)) {
     const payment = data.transactions.find(p => p.id === t.reversalOf);
     const reversed = data.transactions.filter(r => r.reversalOf === t.reversalOf).reduce((n, r) => n + r.amountPaise, 0);
@@ -221,6 +253,7 @@ function validateImportedState(data) {
     if (!move || !Number.isSafeInteger(move.amountPaise) || move.amountPaise < 1 ||
         !move.createdAt || Number.isNaN(Date.parse(move.createdAt)) ||
         (move.date && !isValidDate(move.date)) ||
+        (move.budgetPeriod != null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(move.budgetPeriod)) ||
         (move.fromCategoryId && !categoryIds.has(move.fromCategoryId)) ||
         (move.toCategoryId && !categoryIds.has(move.toCategoryId)) ||
         move.fromCategoryId === move.toCategoryId) throw new AppError('INVALID_BACKUP', 'A budget move is invalid.');
@@ -231,6 +264,7 @@ function validateImportedState(data) {
     if (!allocation || !/^\d{4}-(0[1-9]|1[0-2])$/.test(allocation.period) || periods.has(allocation.period) || !Array.isArray(allocation.items) || !allocation.createdAt || Number.isNaN(Date.parse(allocation.createdAt))) {
       throw new AppError('INVALID_BACKUP', 'The backup contains an invalid division.', 400);
     }
+    if (allocation.advance != null && typeof allocation.advance !== 'boolean') throw new AppError('INVALID_BACKUP', 'Invalid advance funding.');
     periods.add(allocation.period);
     for (const item of allocation.items) if (!categoryIds.has(item.categoryId) || !Number.isSafeInteger(item.deltaPaise) || !Number.isSafeInteger(item.targetPaise) || item.targetPaise < 0) throw new AppError('INVALID_BACKUP', 'A division amount is invalid.');
     if (allocation.snapshot) {
@@ -238,6 +272,7 @@ function validateImportedState(data) {
       if (!Array.isArray(specs) || !specs.length || !Array.isArray(allocation.fundings) || !allocation.fundings.length || new Set(specs.map(c => c.id)).size !== specs.length) throw new AppError('INVALID_BACKUP', 'The budget snapshot is invalid.');
       for (const spec of specs) if (!categoryIds.has(spec.id) || !['bill','loan','saving','investment','spending'].includes(spec.type) || !Number.isSafeInteger(spec.targetPaise) || spec.targetPaise < 0 || (spec.capPaise != null && (!Number.isSafeInteger(spec.capPaise) || spec.capPaise < 0))) throw new AppError('INVALID_BACKUP', 'The budget rules are invalid.');
       for (const spec of specs) if (!validSchedule(spec) || (spec.recurringAmountPaise != null && (!Number.isSafeInteger(spec.recurringAmountPaise) || spec.recurringAmountPaise < 0))) throw new AppError('INVALID_BACKUP', 'A saved schedule or priority is invalid.');
+      validateOverflow(allocation.snapshot, specs);
       for (const funding of allocation.fundings) {
         if (!funding || !isValidDate(funding.date) || !funding.createdAt || Number.isNaN(Date.parse(funding.createdAt)) || !funding.amounts || typeof funding.amounts !== 'object') throw new AppError('INVALID_BACKUP', 'The funding history is invalid.');
         for (const [id, amount] of Object.entries(funding.amounts)) if (!specs.some(c => c.id === id) || !Number.isSafeInteger(amount) || amount < 0) throw new AppError('INVALID_BACKUP', 'A funding amount is invalid.');
@@ -284,7 +319,7 @@ function parseRupees(value) {
   return Number(String(value).replace(/[₹,\s]/g, ''));
 }
 
-function stateResponse(extra = {}, period = periodOf()) {
+function stateResponse(extra = {}, period = budgetPeriodOf(store.get())) {
   return { state: clientState(store.get(), period), ...extra };
 }
 
@@ -319,6 +354,7 @@ function handleSetup(body) {
   const openingDate = body.openingDate || todayString();
   if (!isValidDate(openingDate) || openingDate > todayString()) throw new AppError('INVALID_DATE', 'Choose a valid starting date.');
   state.settings.openingDate = openingDate;
+  state.settings.paydayCycles = body.paydayCycles === true;
   state.settings.planConfirmed = false;
   store.set(state);
   return stateResponse({ warning: null });
@@ -438,7 +474,7 @@ function handleIngest(req, url, body) {
 
 async function handleApi(req, res, url) {
   const pathname = decodeURIComponent(url.pathname);
-  const selectedPeriod = url.searchParams.get('period') || periodOf();
+  const selectedPeriod = url.searchParams.get('period') || budgetPeriodOf(store.get());
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedPeriod)) throw new AppError('INVALID_PERIOD', 'Choose a valid month.');
   const reply = (extra = {}) => stateResponse(extra, selectedPeriod);
 
@@ -500,7 +536,7 @@ async function handleApi(req, res, url) {
     const transaction = body.adjustmentId ? classifyAdjustment(state, body.adjustmentId, body) : addTransaction(state, body);
     settleFromTransaction(state, transaction, body);
     store.set(state);
-    return sendJson(res, 200, reply({ transaction }));
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
   }
 
   const reverseMatch = pathname.match(/^\/api\/transactions\/([^/]+)\/reverse$/);
@@ -527,14 +563,14 @@ async function handleApi(req, res, url) {
     const transaction = updateTransaction(state, txMatch[1], body);
     settleFromTransaction(state, transaction, body);
     store.set(state);
-    return sendJson(res, 200, reply({ transaction }));
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
   }
 
   if (txMatch && req.method === 'DELETE') {
     const state = structuredClone(store.get());
     const transaction = deleteTransaction(state, txMatch[1]);
     store.set(state);
-    return sendJson(res, 200, reply({ transaction }));
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
   }
 
   if (req.method === 'POST' && pathname === '/api/bucket-types') {
@@ -556,29 +592,32 @@ async function handleApi(req, res, url) {
   if (req.method === 'PUT' && pathname === '/api/plan') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
+    const wasCurrent = selectedPeriod === budgetPeriodOf(state);
     const result = savePlan(state, body);
+    const planPeriod = wasCurrent ? budgetPeriodOf(state) : selectedPeriod;
     for (const raw of body.categories) {
       if (!raw.alreadyPaid) continue;
       const category = state.categories.find(c => c.name.toLowerCase() === raw.name.trim().toLowerCase() && !c.archived);
       if (!category || !['bill', 'loan'].includes(categoryType(category))) continue;
-      settleBill(state, category.id, {period: body.period || selectedPeriod, amountPaise: category.targetPaise, settled: true});
+      settleBill(state, category.id, {period: planPeriod, amountPaise: category.targetPaise, settled: true});
     }
     store.set(state);
-    return sendJson(res, 200, reply({ plan: result }));
+    return sendJson(res, 200, stateResponse({ plan: result }, planPeriod));
   }
 
   if (req.method === 'POST' && pathname === '/api/allocate') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
-    let period = periodOf();
+    const current = budgetPeriodOf(state);
+    let period = current;
     if (body.period !== undefined) {
       if (typeof body.period !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(body.period)) {
         throw new AppError('INVALID_PERIOD', 'Period must be a real month in YYYY-MM format.');
       }
       period = body.period;
     }
-    const nextMonth = todayString(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1)).slice(0, 7);
-    if (period < periodOf() || period > nextMonth) throw new AppError('INVALID_PERIOD', 'Fund this month or next month. Past budgets are available in History.');
+    const nextMonth = shiftPeriod(current);
+    if (period < current || period > nextMonth) throw new AppError('INVALID_PERIOD', 'Fund this cycle or the next one. Past budgets are available in History.');
     if (state.settings.planConfirmed === false) throw new AppError('PLAN_NOT_CONFIRMED', 'Review and save your plan first.');
     const allocation = allocateMonth(state, period, {partial: Boolean(body.partial)});
     store.set(state);

@@ -16,34 +16,48 @@ Open **http://127.0.0.1:4321**. Restart the server after updating the applicatio
 ## First use
 
 1. Enter your expected take-home salary and current bank balance.
-2. Review **Plan**: set your actual bills, savings, investments, and spending shares. The starting amounts are examples.
-3. For bills already paid before your starting balance, open the row's **⋯** options and select **Already paid this month**.
-4. Save the plan, then **Fund month**.
+2. Open **Monthly plan** and set your actual bills, savings, investments, and spending shares. The starting amounts are examples.
+3. For bills already paid before your starting balance, open **Rules** and select **Already paid this month**.
+4. Save the plan, then **Fund cycle**.
 
 Setup does not divide your money automatically. Your opening balance already includes earlier activity; only log new transactions after that balance. The starting date prevents transactions from earlier dates being counted again. On the starting day, take care not to re-enter payments already included in the balance.
 
 ## Day to day
 
-- **Expense:** record what you paid and the bucket it belongs to.
-- **Income:** record salary or other money received. Choose the month you want to fund next.
-- **Fund month:** preview the resulting balances. If cash is short, fund essentials now and **Top up** when the rest arrives.
+Open **Overview** to see the daily guide and days until payday. Use the question mark beside the guide to see the calculation. Use the date selector to see past balances or the next cycle’s reservations.
+
+- Choose **Log expense**, enter the amount and description, then choose a bucket. The **+** on a spending bucket selects it for you. Open the date row to change the payment date or budget month.
+- **Bills & goals** shows outstanding items first. Expand **All commitments** to review completed payments or filter by bucket type.
+- **Wealth** shows savings, investment values and gains. Incomplete totals are marked as estimates.
+- **Income:** choose **Salary received** once per pay cycle. Leave it off for a bonus, reimbursement or second instalment.
+- **Fund cycle:** preview the resulting balances. If cash is short, fund essentials now and **Top up** when the rest arrives.
 - **Move money:** relabel money between buckets or Unassigned. This does not change the bank total.
 - **Check bank balance:** match your recorded balance to your bank. Identify the resulting correction as an expense, income, refund, or transfer when you know its cause.
-- **Activity:** view transactions, funding and budget moves by month.
+- **Activity:** view transactions, funding and budget moves by budget cycle.
 
-**Available to spend** is funded spending money after protecting bills, goals, next month's reserved cash, and bills due before your next configured payday. Existing reservations and early payments are counted once. A bill without a due day is treated as due on the first for this protection; bills due on payday itself are assumed to use that payday's income. It is based on what you have logged, not a bank feed.
+## Payday cycles
+
+Set **Usual payday** in Monthly plan for the daily forecast. On payday, choose **Income → Salary received**, enter the actual deposit date and amount, and review funding. If the credit is already in Activity, edit it and choose **Salary received** there to avoid recording it twice. A balance correction can also be identified as salary. Keep ordinary income separate.
+
+For a usual payday of 19, pay received on 17 January closes the December cycle on 16 January. Pay received on 22 January keeps it open through 21 January. The next estimate is 19 February in either case. When pay is late the daily guide pauses and shows remaining everyday money. Entering pay later moves ordinary purchases from the receipt date onward into the new cycle. Assigned bill instalments and manual cycle choices stay in place.
+
+The cycle key is the month of the expected payday, even for a deposit across a month boundary. A usual payday of 31 falls on the last day of a short month. Changing the usual day affects future unfunded cycles. A salary entry sets a boundary, so the date and type are locked. You can edit its amount or description. To remove the latest receipt, undo its funding first if still available.
+
+**Safe to spend** protects bills, goals, overdue amounts and future reservations. A January rent payment on 5 January belongs to the cycle that began on 19 December. That rent is reserved once. Scheduled bills use their calendar due dates. A missing due day defaults to the first for scheduling.
+
+New budgets set up in the app use payday cycles. Existing calendar ledgers without the `paydayCycles` setting retain their original date boundaries and protection for upcoming bills.
 
 The daily guide excludes planned-purchase buckets. Rollover spending buckets are excluded by default; change **Include in daily spending guide** in the bucket's Rules to override this. Their money remains available for the planned purchase.
 
-## Funding and months
+## Funding and cycles
 
 Partial funding follows the priority configured on each bucket type (1 first, 4 last), with an optional override in each bucket's Rules. Equal priorities follow the saved bucket order. The preview lists this order. New budgets save these priorities so later changes cannot rewrite their funding. Older snapshots without priority fields retain their original funding order.
 
-A month has one saved plan and can receive multiple funding instalments. Top-ups fill the remaining plan without resetting spending or adding the monthly target twice. Changes to existing Plan rules affect subsequent funding months; a funded month keeps its saved rules. New bills are the exception: their first due month determines when the obligation starts. A new bill joins any affected current or next-month funded budget with zero funding, so its shortage is visible and Top up can fund it. Moving money into it also counts toward funding. To change an existing bill's current amount, use its Details.
+A cycle has one saved plan and can receive multiple funding instalments. Top-ups fill the remaining plan without resetting spending or adding the monthly target twice. Changes to existing Plan rules affect subsequent funding months; a funded month keeps its saved rules. New bills are the exception: their first due month determines when the obligation starts. A new bill joins any affected current or next-month funded budget with zero funding, so its shortage is visible and Top up can fund it. Moving money into it also counts toward funding. To change an existing bill's current amount, use its Details.
 
-You can fund **this month or next month**. Future funding is held separately and does not reset this month's buckets. It activates when the month begins. Next month's overview shows its planned balances, while this month's overview excludes that reservation from available spending.
+You can fund **this cycle or the next one**. Advance funding stays reserved until you confirm receipt of that salary.
 
-A transaction's **Date** is when cash moved. The budget month follows this date until you explicitly override it. **Budget month** identifies the budget or bill it covers, so early rent and late EMIs can be assigned correctly. Transaction history and cash-flow totals still use the actual date.
+The transaction date records when cash moved. Khaata selects the corresponding budget cycle automatically. For an early or late payment, you can override the cycle by choosing its usual payday month. Activity still uses the actual payment date.
 
 The accounting relationship is:
 
@@ -68,7 +82,7 @@ Changing a type's accounting behavior is blocked once its buckets have financial
 
 ## Investment values
 
-Expand **Investments** and choose **Update**. Enter the current value and declare the opening history once:
+Open **Wealth** and choose **Update worth** beside a holding. Enter the current value and declare the opening history once:
 
 - No holdings before Khaata: opening cost is zero.
 - Existing holdings: enter the cost of the holdings you owned when you started.
@@ -94,14 +108,14 @@ Existing bank and bucket balances are retained. New schedule fields default to m
 
 - Current ledger: `data/store.json`.
 - Previous file version: `data/store.json.bak`.
-- Download and restore backups in **Settings → Your data**. Restore replaces the current ledger after validation.
+- Download and restore backups in **Settings → Backups & Balance Sync**. Restore replaces the current ledger after validation.
 - If the main JSON file is damaged, startup attempts recovery from `.bak` and retains the damaged file as `.corrupt`.
 
 The server binds to `127.0.0.1` by default and has no login. Keep it local. Separate bank accounts, credit cards and cash wallets are outside the current model.
 
 ## Optional alerts
 
-The existing token-authenticated ingest endpoint remains available for local bank/UPI alert automation. Endpoint and token are under **Settings → Automatic updates**. Bank connections are not required for normal use.
+The existing token-authenticated ingest endpoint remains available for local bank/UPI alert automation. Endpoint and token are under **Settings → Automatic bank / UPI alerts**. Bank connections are not required for normal use.
 
 ```sh
 curl -X POST http://127.0.0.1:4321/api/ingest \
@@ -202,3 +216,11 @@ reset and restore also sync. Continue downloading backups. Only the backend
 holds database credentials. Your computer must remain on to use the app from
 your phone or sync to Neon; this does not add browser-offline support or a
 hosted backend. Keep the server local as described above.
+
+### Cash limit and overflow
+
+In **Monthly plan → Leftovers**, select a rollover savings bucket such as Emergency. Set its bank cash limit and choose where the rest should go. Choose a new investment or savings bucket, reuse an uncapped rollover bucket with a zero monthly target, or leave overflow unassigned. Name the bucket and customize the display label independently.
+
+The rule applies when fully funding a new cycle, including a final top-up. A funded cycle keeps its saved rules. If your current reserve is already above the new limit, use **Move excess** on Overview to review the move. External savings do not count toward the bank cash limit.
+
+Overview and Wealth show the destination's available bank cash. **Record transfer** after money leaves the bank, or **Move instead** to use the money elsewhere. Khaata never places orders or moves money at your bank. After recording an investment withdrawal, choose where to assign the proceeds or cancel the move to leave them in the investment bucket.

@@ -1,4 +1,4 @@
-import {scheduledAmount, peakFixedPlan} from '../public/schedule.js';
+import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -9,7 +9,7 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/, '').replace(/init\(\);\s*$/,'');
 function client(payload){
  const nodes={'#modal-root':{innerHTML:''}};
- const context=vm.createContext({scheduledAmount,peakFixedPlan,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
+ const context=vm.createContext({paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
  vm.runInContext(source,context);
  return context;
 }
@@ -42,4 +42,67 @@ test('changing a date follows its month until the user explicitly chooses anothe
  context.form.elements.budgetPeriod.value='2026-08';vm.runInContext("syncTransactionPeriod(form,'budgetPeriod')",context);
  context.form.elements.date.value='2026-10-01';vm.runInContext("syncTransactionPeriod(form,'date')",context);
  assert.equal(context.form.elements.budgetPeriod.value,'2026-08');
+});
+
+function dashboardClient(){
+ const context=client({});
+ context.reviewState=clientState(createState({onboarded:true}));
+ vm.runInContext('app.data=reviewState; app.period=currentMonth()',context);
+ return context;
+}
+
+test('the daily guide uses the server daily amount and never presents past or future balances as daily limits',()=>{
+ const context=dashboardClient();
+ Object.assign(context.reviewState.derived.safety,{dailyPaise:15050,safeToSpendPaise:120000,purchaseReservePaise:20000});
+ const today=vm.runInContext('guide()',context).replace(/<[^>]*>/g,'');
+ assert.match(today,/₹150\.50 \/ day/);
+ assert.match(today,/Safe to spend₹1,200/);
+ assert.match(today,/Planned purchases₹200/);
+ for(const period of ['2000-01','2100-01']){
+   context.period=period;
+   assert.doesNotMatch(vm.runInContext('app.period=period;guide()',context),/\/ day|to payday/);
+ }
+});
+
+test('the overview distinguishes pending bills from completed ones and preserves earlier overdue amounts',()=>{
+ const context=dashboardClient();
+ const rent=context.reviewState.derived.commitments.find(c=>c.categoryId==='rent');
+ Object.assign(rent,{status:'done',remainingPaise:0,overduePaise:0});
+ const pending=()=>vm.runInContext('commitmentsView()',context).split('<details')[0];
+ assert.doesNotMatch(pending(),/data-id="rent"/);
+ assert.match(vm.runInContext('commitmentsView()',context),/data-id="rent"/);
+ rent.overduePaise=150000;
+ assert.match(pending(),/₹1,500 overdue/);
+});
+
+test('home links to wealth and flags incomplete valuations without treating unknown gains as zero',()=>{
+ const context=dashboardClient();
+ const home=vm.runInContext('dashboardView()',context);
+ assert.match(home,/data-view="wealth"/);
+ assert.match(home,/Estimate only/);
+ assert.doesNotMatch(home,/data-action="worth"/);
+ const wealth=vm.runInContext('wealthView()',context);
+ assert.match(wealth,/data-action="worth"/);
+ assert.match(wealth,/Known gain \/ loss[\s\S]*?—/);
+});
+
+test('expense entry starts with amount, description and bucket and keeps the date controls',()=>{
+ const context=dashboardClient();
+ vm.runInContext('openTransaction()',context);
+ const html=context.nodes['#modal-root'].innerHTML;
+ const fields=[...html.matchAll(/<(?:input|select) name="([^"]+)"/g)].map(match=>match[1]);
+ assert.deepEqual(fields.slice(0,5),['amount','description','categoryId','date','budgetPeriod']);
+ assert.match(html,/name="amount"[^>]*step="0.01"/);
+});
+
+test('the transaction date and picker use the salary cycle spanning New Year',()=>{
+ const context=dashboardClient();
+ Object.assign(context.reviewState.settings,{paydayCycles:true,paydayDay:19});
+ context.form={dataset:{budgetOverride:'false'},elements:{date:{value:'2027-01-05'},budgetPeriod:{value:''}}};
+ vm.runInContext("syncTransactionPeriod(form,'date')",context);
+ assert.equal(context.form.elements.budgetPeriod.value,'2026-12');
+ assert.equal(vm.runInContext("monthName('2026-12')",context),'19 Dec 2026 – 18 Jan 2027');
+ context.form.elements.date.value='2027-01-19';
+ vm.runInContext("syncTransactionPeriod(form,'date')",context);
+ assert.equal(context.form.elements.budgetPeriod.value,'2027-01');
 });

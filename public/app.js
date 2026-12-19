@@ -1,14 +1,15 @@
-import {scheduledAmount, peakFixedPlan} from './schedule.js';
+import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from './schedule.js';
 
 const app = {
   data: null,
   view: location.hash.slice(1) || 'dashboard',
-  period: sessionStorage.getItem('khaata-month') || '',
+  period: '',
   modal: false,
   busy: false,
   dirty: false,
   search: '',
   filter: 'all',
+  showCommitments: false,
   typeFilter: 'all'
 };
 
@@ -26,13 +27,25 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-const monthName = p => new Date(`${p}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
-const shortMonth = p => new Date(`${p}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+const calendarMonth = p => new Date(`${p}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 const shortDate = d => new Date(`${d}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 const cat = id => app.data.categories.find(c => c.id === id);
 const active = () => app.data.categories.filter(c => !c.archived);
 const type = c => c.type || (c.kind === 'flex' ? 'spending' : 'bill');
-const currentMonth = () => today().slice(0, 7);
+const cycleKey = date => cycleOf(date, app.data?.settings);
+const currentMonth = () => cycleKey(today());
+function monthName(period) {
+  const settings = app.data?.settings;
+  if (!settings?.paydayCycles) return calendarMonth(period);
+  const start = cycleStart(period, settings);
+  if (settings.openCycle && cycleStart(shiftPeriod(settings.openCycle), settings) <= today()) {
+    if (period === settings.openCycle) return shortDate(start) + ' ' + start.slice(0, 4) + ' – ongoing';
+    if (period === shiftPeriod(settings.openCycle)) return calendarMonth(period) + ' · next salary';
+  }
+  const end = cycleEnd(period, settings);
+  const year = start.slice(0, 4) !== end.slice(0, 4) ? ' ' + start.slice(0, 4) : '';
+  return `${shortDate(start)}${year} – ${shortDate(end)} ${end.slice(0, 4)}`;
+}
 const historical = () => app.period < currentMonth();
 
   const DEFAULT_BUCKET_TYPES = [
@@ -54,25 +67,50 @@ const catBucketTypeId = c => {
 };
 const catBucketType = c => findBucketType(catBucketTypeId(c)) || { id: type(c), name: type(c), behavior: type(c), kind: c.kind || 'fixed', icon: c.icon || '🏷️', color: c.color || '#23735f' };
 
-const logo = `<span class="logo-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><rect x="3" y="6" width="26" height="6" rx="3" fill="currentColor"/><rect x="3" y="15" width="19" height="6" rx="3" fill="currentColor" opacity=".6"/><rect x="3" y="24" width="23" height="5" rx="2" fill="currentColor" opacity=".3"/></svg></span>`;
-const brand = (tagline = false) => `<div class="brand">${logo}<span class="brand-text"><span class="brand-name">Khaata<span class="brand-dot">.</span></span>${tagline ? '<small>salary, divided</small>' : ''}</span></div>`;
-
-const navIcons = {
-  dashboard: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="2.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="2.5" width="6" height="6" rx="1.5"/><rect x="2.5" y="11.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="6" rx="1.5"/></svg>`,
-  plan: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/><circle cx="7" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="13" cy="10" r="1.6" fill="currentColor" stroke="none"/><circle cx="8" cy="15" r="1.6" fill="currentColor" stroke="none"/></svg>`,
-  activity: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-2.5-2.5M16 13H5l2.5 2.5"/></svg>`,
-  settings: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.7v2M10 15.3v2M2.7 10h2M15.3 10h2M5 5l1.4 1.4M13.6 13.6 15 15M15 5l-1.4 1.4M6.4 13.6 5 15"/></svg>`
+const icons = {
+  home: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+  plan: '<path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9.4 9.4 0 0 0-8-8Z"/>',
+  activity: '<path d="M3 7h17l-4-4M21 17H4l4 4"/>',
+  wealth: '<path d="M3 20h18M5 16v-4m6 4V9m6 7v-5M3 9l6-5 5 3 6-5"/>',
+  settings: '<path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2.4"/><circle cx="15" cy="17" r="2.4"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9 9c0-4 6-4 6 0 0 2-3 2-3 4m0 3.5v.1"/>',
+  bank: '<path d="M3 9h18L12 3zM6 12v5m6-5v5m6-5v5M3 20h18"/>',
+  cart: '<path d="M2 3h3l3 12h11l2-8H6"/><circle cx="9" cy="19" r="1.3"/><circle cx="18" cy="19" r="1.3"/>',
+  car: '<path d="M3 17h18v-6l-3-6H6l-3 6zM3 10h18M6 14h2m8 0h2M5 17v2m14-2v2"/>',
+  shirt: '<path d="M9 3 2 6l2 6 3-1v10h10V11l3 1 2-6-7-3c0 4-6 4-6 0z"/>',
+  laptop: '<rect x="5" y="4" width="14" height="12" rx="1.5"/><path d="m5 16-3 3v1h20v-1l-3-3"/>',
+  fun: '<path d="M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4zM14 6v2m0 3v2m0 3v2"/>',
+  misc: '<circle cx="6" cy="6" r="3"/><rect x="14" y="3" width="6" height="6" rx="1"/><path d="m6 14 4 6H2zm11 0v6m-3-3h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  up: '<path d="M5 19 19 5M6 5h13v13"/>',
+  right: '<path d="m10 6 6 6-6 6"/>',
+  arrow: '<path d="M3 12h17m-6-6 6 6-6 6"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18"/>',
+  flat: '<path d="m3 10 9-8 9 8v11h-7v-7h-4v7H3z"/>',
+  shield: '<path d="m12 3 8 3v6q0 6-8 9-8-3-8-9V6zM9 12l2 2 4-4"/>',
+  in: '<path d="M5 19 19 5M5 6v13h13"/>',
+  trend: '<path d="m2 17 7-7 4 4 8-9M14 5h7v7"/>'
 };
+const icon = (key, size = 18) =>
+  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
+
+const brand = () => '<div class="brand"><img src="/favicon.svg" width="33" height="33" alt=""><span class="brand-name">Khaata</span></div>';
+const symbols = {'🏠':'flat', '🏦':'bank', '📈':'trend', '🛡️':'shield', '🛒':'cart', '🚌':'car', '👕':'shirt', '💻':'laptop', '🎬':'fun', '🧾':'misc'};
+function bucketIcon(c) {
+  const symbol = Object.hasOwn(symbols, c.icon) && symbols[c.icon];
+  const color = /^#[a-f0-9]{6}$/i.test(c.color) ? c.color : 'var(--green)';
+  return '<span class="bucket-icon" aria-hidden="true" style="--tint:' + color + '">' + (symbol ? icon(symbol, 20) : esc(c.icon)) + '</span>';
+}
 
 const button = (label, action, attrs = '', style = 'ghost') =>
   `<button type="button" class="btn ${style}" data-action="${action}" ${attrs}>${label}</button>`;
 
-// Rupee fields step by 10 rupees on increment/decrement spin buttons
+// Accept paise for transactions. Planning inputs keep their ₹10 spinner increment.
 const amountField = (label, name, value = '', required = true, placeholder = '0') =>
-  `<label class="field"><span>${label}</span><div class="money-input"><span>₹</span><input name="${name}" type="number" min="0" step="10" inputmode="decimal" placeholder="${esc(placeholder)}" value="${esc(value)}" ${required ? 'required' : ''}/></div></label>`;
+  `<label class="field"><span>${label}</span><div class="money-input"><span>₹</span><input name="${name}" type="number" min="0" step="${name === 'amount' ? 0.01 : 10}" inputmode="decimal" placeholder="${esc(placeholder)}" value="${esc(value)}" ${required ? 'required' : ''}/></div></label>`;
 
 const monthOptions = (selected, fundingOnly = false) =>
-  [...new Set([...(app.data?.derived.periods || []), selected, currentMonth(), today().slice(0, 7)])]
+  [...new Set([...(app.data?.derived.periods || []), selected, currentMonth(), shiftPeriod(currentMonth())])]
     .filter(p => !fundingOnly || p >= currentMonth())
     .sort()
     .reverse()
@@ -96,12 +134,16 @@ async function api(path, { method = 'GET', body } = {}) {
 
 async function refresh() {
   app.data = (await api('/api/state')).state;
+  app.period = app.data.derived.period;
   render();
 }
 
 async function change(path, body, method = 'POST') {
   const response = await api(path, { method, body });
-  if (response.state) app.data = response.state;
+  if (response.state) {
+    app.data = response.state;
+    app.period = app.data.derived.period;
+  }
   return response;
 }
 
@@ -152,7 +194,7 @@ function setupView() {
   return `
   <div class="setup">
     <div class="setup-art">
-      ${brand(true)}
+      ${brand()}
       <p class="eyebrow">A calm, local-first salary budget</p>
       <h1>Know what is<br><em>safe to spend.</em></h1>
       <p class="lede">Khaata divides your single bank balance into clear virtual buckets—so bills, investments, and goals are protected first, and you always know what is left for everyday life.</p>
@@ -179,7 +221,7 @@ function setupView() {
           </div>
         </div>
       </div>
-      <p class="fine">100% private &amp; local on this computer · No bank login required</p>
+      <p class="fine">Local storage with optional cloud sync · No bank login required</p>
     </div>
     <div class="setup-card">
       <div class="step-pill">Step 1 of 2 · Basics</div>
@@ -194,7 +236,7 @@ function setupView() {
         </label>
         <div class="setup-note">
           <strong>Starting mid-month?</strong>
-          <p>Your current bank balance already reflects earlier transactions. On the next screen, you can mark any bills you’ve already paid this month so they aren’t counted twice.</p>
+          <p>Your current bank balance already reflects earlier transactions. On the next screen, you can mark any bills you’ve already paid this cycle so they aren’t counted twice.</p>
         </div>
         <button class="btn primary wide" type="submit">Continue to monthly plan →</button>
       </form>
@@ -209,17 +251,21 @@ function setupView() {
 /* App Shell & Navigation                                             */
 /* ------------------------------------------------------------------ */
 
-function nav(view, label, sub, icon, badge = '') {
-  const isActive = app.view === view;
-  return `
-    <button class="nav-item ${isActive ? 'active' : ''}" data-action="nav" data-view="${view}" aria-current="${isActive ? 'page' : 'false'}">
-      <span class="nav-symbol" aria-hidden="true">${icon}</span>
-      <span class="nav-copy">
-        <span class="nav-label">${label}${badge ? `<span class="nav-badge">${badge}</span>` : ''}</span>
-        <small class="nav-sub">${sub}</small>
-      </span>
-    </button>`;
+const views = {
+  dashboard: ['Overview', 'home'],
+  plan: ['Monthly plan', 'plan'],
+  transactions: ['Activity', 'activity'],
+  wealth: ['Wealth', 'wealth'],
+  settings: ['Settings', 'settings']
+};
+
+function nav(view) {
+  const [label, key] = views[view];
+  return `<button class="nav-item" data-action="nav" data-view="${view}" aria-current="${app.view === view ? 'page' : 'false'}">
+    ${icon(key,20)}<span>${label}</span></button>`;
 }
+
+const logExpense = () => button(icon('plus') + 'Log expense', 'expense', '', 'primary log-expense');
 
 function render() {
   if (!app.data) return;
@@ -227,516 +273,339 @@ function render() {
     $('#app').innerHTML = setupView();
     return;
   }
-  const d = app.data.derived;
-  const unconfirmed = app.data.settings.planConfirmed === false;
-  const needsFunding = !unconfirmed && !historical() && (!d.allocation || d.allocation.remainingPaise > 0) && d.unallocatedPaise > 0;
-  const navs =
-    nav('dashboard', 'This Month', 'Buckets & spending', navIcons.dashboard, needsFunding ? 'Fund' : '') +
-    nav('plan', 'Monthly Plan', 'Bucket types & rules', navIcons.plan, unconfirmed ? 'Step 1' : '') +
-    nav('transactions', 'Activity', 'Ledger & history', navIcons.activity) +
-    nav('settings', 'Settings', 'Backups & types', navIcons.settings);
-
+  if (!Object.hasOwn(views, app.view)) app.view = 'dashboard';
+  const content = {dashboard: dashboardView, plan: planView, wealth: wealthView, transactions: activityView, settings: settingsView};
+  const mainNav = ['dashboard','plan','transactions','wealth'].map(nav).join('');
   $('#app').innerHTML = `
     <div class="shell">
       <aside class="sidebar">
-        ${brand(true)}
-        <div class="sidebar-quick">
-          ${button('+ Log expense', 'expense', '', 'primary wide')}
-          <div class="sidebar-quick-row">
-            ${button('+ Income', 'income', '', 'ghost small')}
-            ${button('⇄ Move', 'move', '', 'ghost small')}
-          </div>
-        </div>
-        <nav class="nav" aria-label="Main navigation">${navs}</nav>
+        ${brand()}
+        <nav class="nav" aria-label="Main navigation">${mainNav}</nav>
         <div class="sidebar-foot">
-          <div class="side-bank">
-            <div class="side-bank-head">
-              <span>Bank balance</span>
-              <small>${shortMonth(app.period)}</small>
-            </div>
-            <strong>${money(d.bankBalancePaise)}</strong>
-            <button type="button" class="side-bank-link" data-action="reconcile">✓ Match with bank app</button>
-          </div>
-          ${button('? How Khaata works', 'help', '', 'ghost small')}
+          ${nav('settings')}
+          ${button(icon('help',20) + 'Help & guide', 'help', '', 'nav-item')}
         </div>
       </aside>
       <main class="main">
         <header class="mobile-head">
           ${brand()}
-          <div class="mobile-head-actions">
-            ${button('+ Income', 'income', '', 'ghost small')}
-            ${button('+ Expense', 'expense', '', 'primary small')}
+          <div class="row">
+            ${button(icon('settings',20), 'nav', 'data-view="settings" aria-label="Settings"', 'plain')}
+            ${app.view === 'plan' ? '' : logExpense()}
           </div>
         </header>
-        <div class="view">
-          ${app.view === 'plan'
-            ? planView()
-            : app.view === 'transactions'
-              ? activityView()
-              : app.view === 'settings'
-                ? settingsView()
-                : dashboardView()}
-        </div>
+        <div class="view">${content[app.view]()}</div>
       </main>
-      <nav class="bottom-nav" aria-label="Main">${navs}</nav>
+      <nav class="bottom-nav" aria-label="Main">${mainNav}</nav>
     </div>`;
 
-  if (app.view === 'plan') updatePlanTotal();
+  if (app.view === 'plan') {
+    const form = $('#plan-form');
+    if (form) syncOverflow(form);
+    updatePlanTotal();
+  }
   if (app.view === 'transactions') filterActivity();
 }
 
 function pageHead(title, sub = '', rightContent = '') {
   return `
     <header class="page-head">
-      <div>
-        <p class="eyebrow">${esc(sub)}</p>
-        <h1>${title}</h1>
-      </div>
+      <div><h1>${title}</h1>${sub ? `<p class="panel-sub">${esc(sub)}</p>` : ''}</div>
       ${rightContent ? `<div class="page-head-actions">${rightContent}</div>` : ''}
     </header>`;
 }
 
 function monthPicker() {
-  return `
-    <label class="month-picker">
-      <span class="month-picker-label">Month</span>
-      <select data-control="month" aria-label="Budget month">${monthOptions(app.period)}</select>
-    </label>`;
+  return `<label class="month-picker">${icon('calendar',17)}
+    <select data-control="month" aria-label="Budget cycle">${monthOptions(app.period).replace(' (Current)', '')}</select>
+  </label>`;
 }
-
-/* ------------------------------------------------------------------ */
-/* Guided Status / Next-Step Banner                                   */
-/* ------------------------------------------------------------------ */
 
 function notice() {
   const d = app.data.derived;
   const s = d.safety;
-
+  const month = monthName(app.period);
+  const banner = (text, action, label, style = 'warn', attrs = '') =>
+    `<div class="notice ${style}"><strong>${text}</strong>${button(label, action, attrs, 'small ghost')}</div>`;
   if (app.data.settings.planConfirmed === false) {
-    return `
-      <div class="notice warn flow-banner">
-        <div class="notice-copy">
-          <span class="step-pill">Step 1 of 2 · Confirm your plan</span>
-          <strong>Review your monthly buckets before dividing your money.</strong>
-          <p>Check the starter amounts, mark any bills already paid before your starting balance, and save your plan.</p>
-        </div>
-        ${button('Review & save plan →', 'nav', 'data-view="plan"', 'primary')}
-      </div>`;
+    return banner('Check your salary and buckets before funding your first month.', 'nav', 'Review plan', 'warn', 'data-view="plan"');
   }
-
-  if (historical()) {
-    return `
-      <div class="notice quiet">
-        <div class="notice-copy">
-          <strong>Viewing past month: ${monthName(app.period)}</strong>
-          <p>Balances and commitments are shown as they stood at the end of ${monthName(app.period)}.</p>
-        </div>
-        ${button('Back to current month', 'this-month', '', 'primary small')}
-      </div>`;
+  if (historical()) return banner(`Balances as of the end of ${monthName(app.period)}.`, 'this-month', 'Back to this cycle', 'quiet');
+  const preview = app.period > currentMonth();
+  const notes = [];
+  if (!preview && s.awaitingSalary) notes.push(banner('Waiting for salary. This cycle stays open until you record your pay.', 'salary', 'Salary received'));
+  if (preview) notes.push(banner(`Planning ahead for ${month}. Reservations stay separate from this cycle’s spending.`, 'this-month', 'Back to this cycle', 'quiet'));
+  if (s.uncoveredPaise > 0) notes.push(banner(`Cover ${money(s.uncoveredPaise)} of overspending to balance your buckets.`, 'move', 'Move money', 'danger'));
+  const needsFunding = !d.allocation || d.allocation.remainingPaise > 0;
+  if (needsFunding) {
+    const amount = d.unallocatedPaise;
+    const canFund = amount > 0;
+    const status = d.allocation ? `${money(d.allocation.remainingPaise)} still to fund for ${month}.` : `${month} hasn’t been funded yet.`;
+    notes.push(banner(`${status} ${canFund ? money(amount) + ' available to assign.' : 'Add income when it arrives.'}`,
+      canFund ? 'fund' : 'income', canFund ? (d.allocation ? 'Top up' : 'Fund cycle') : 'Log income'));
+  } else if (s.billGapPaise > 0) {
+    notes.push(banner(`Bills and EMIs need ${money(s.billGapPaise)} more set aside.`, 'move', 'Move money'));
+  } else if (d.unallocatedPaise > 0) {
+    notes.push(banner(`${money(d.unallocatedPaise)} left after funding your plan.`, 'move', 'Assign money', 'quiet'));
   }
-
-  if (s.uncoveredPaise > 0) {
-    return `
-      <div class="notice danger">
-        <div class="notice-copy">
-          <strong>Overspent by ${money(s.uncoveredPaise)}</strong>
-          <p>One or more buckets are negative. Move money from another bucket or Unassigned cash so your buckets stay backed by real bank money.</p>
-        </div>
-        ${button('Cover overspent bucket', 'move', '', 'primary')}
-      </div>`;
-  }
-
-  if (s.billGapPaise > 0 && d.allocation) {
-    return `
-      <div class="notice warn">
-        <div class="notice-copy">
-          <strong>Bills need ${money(s.billGapPaise)} more this month</strong>
-          <p>Some fixed bills or EMIs don’t have enough cash set aside yet.</p>
-        </div>
-        ${button('Move money to bills', 'move', '', 'primary')}
-      </div>`;
-  }
-
-  if (!d.allocation) {
-    const canFundNow = d.unallocatedPaise > 0;
-    return `
-      <div class="notice warn flow-banner">
-        <div class="notice-copy">
-          <span class="step-pill">Next step · Fund ${monthName(app.period).split(' ')[0]}</span>
-          <strong>Your buckets are at ₹0 until you fund ${monthName(app.period)}.</strong>
-          <p>${canFundNow
-            ? `You have ${money(d.unallocatedPaise)} of unassigned cash in your bank ready to pour into your buckets.`
-            : `Log your salary or income first, then fund ${monthName(app.period)} to fill your buckets.`}</p>
-        </div>
-        <div class="notice-actions">
-          ${canFundNow
-            ? button(`Fund ${monthName(app.period).split(' ')[0]} budget`, 'fund', '', 'primary')
-            : button('+ Log income', 'income', '', 'primary')}
-        </div>
-      </div>`;
-  }
-
-  if (d.allocation.remainingPaise > 0) {
-    return `
-      <div class="notice warn">
-        <div class="notice-copy">
-          <strong>${money(d.allocation.remainingPaise)} of this month’s plan is still unfunded</strong>
-          <p>${d.unallocatedPaise > 0
-            ? `You have ${money(d.unallocatedPaise)} unassigned in the bank ready to top up the rest of your buckets.`
-            : 'When the rest of your income arrives, log it and click Top up to fill the remaining buckets.'}</p>
-        </div>
-        ${d.unallocatedPaise > 0
-          ? button('Top up buckets', 'fund', '', 'primary')
-          : button('+ Log income', 'income', '', 'ghost')}
-      </div>`;
-  }
-
-  if (d.unallocatedPaise > 0) {
-    return `
-      <div class="notice quiet">
-        <div class="notice-copy">
-          <strong>${money(d.unallocatedPaise)} is sitting unassigned in your bank</strong>
-          <p>All planned buckets for ${monthName(app.period).split(' ')[0]} are funded. You can move this extra cash into savings, investments, or any spending bucket.</p>
-        </div>
-        ${button('Assign extra money', 'move', '', 'primary small')}
-      </div>`;
-  }
-
-  return '';
+  return notes.join('');
 }
 
-/* ------------------------------------------------------------------ */
-/* Overview / Dashboard View                                          */
-/* ------------------------------------------------------------------ */
+const link = (label, action, attrs = '', key = 'arrow') =>
+  button(label + icon(key, 16), action, attrs, 'plain');
+const toView = (label, view) => link(label, 'nav', `data-view="${view}"`);
 
-function dashboardView() {
+function guide() {
+  const s = app.data.derived.safety;
+  const current = app.period === currentMonth();
+  const waiting = current && s.awaitingSalary;
+  const value = money(waiting ? s.dailyBudgetPaise : current ? s.dailyPaise : s.safeToSpendPaise);
+  const day = s.daysToPayday === 1 ? 'day' : 'days';
+  return `<section class="guide">
+    <div class="row">${waiting ? 'Everyday money left' : current ? 'Daily spending guide' : historical() ? 'Safe to spend at cycle end' : 'Reserved for spending'}
+      ${button(icon('help',17), 'explain-guide', 'aria-label="How is this calculated?"', 'plain')}</div>
+    <h2 class="balance">${value.replace(/(\.\d{2})$/, '<span>$1</span>')}${current && !waiting ? '<em> / day</em>' : ''}</h2>
+    <div class="row">${icon('calendar',16)}${waiting ? 'Daily guide paused until salary arrives' : current
+      ? `${money(s.dailyBudgetPaise)} over ${s.daysToPayday} ${day} to payday`
+      : monthName(app.period)}</div>
+    <div class="guide-foot">
+      <div><small>${current ? 'Safe to spend' : 'Everyday budget'}</small><strong>${money(current ? s.safeToSpendPaise : s.dailyBudgetPaise)}</strong></div>
+      <div><small>Planned purchases</small><strong>${money(s.purchaseReservePaise)}</strong></div>
+    </div>
+  </section>`;
+}
+
+function explainGuide() {
+  const s = app.data.derived.safety;
+  modal('How the guide works', `
+    <p>Safe to spend is what’s available in your spending buckets after protecting bills, savings and other commitments.</p>
+    <p>The daily guide also excludes money reserved for planned purchases. Change which buckets count in Monthly plan.</p>
+    <dl class="kv">
+      <div><dt>Safe to spend</dt><dd>${money(s.safeToSpendPaise)}</dd></div>
+      <div><dt>Planned purchases</dt><dd>${money(s.purchaseReservePaise)}</dd></div>
+      <div><dt>Available for everyday spending</dt><dd>${money(s.dailyBudgetPaise)}</dd></div>
+      ${app.period === currentMonth() && !s.awaitingSalary ? `<div><dt>Days until payday (${shortDate(s.nextPayday)})</dt><dd>${s.daysToPayday}</dd></div>
+      <div><dt>Per day, rounded down</dt><dd>${money(s.dailyPaise)}</dd></div>` : ''}
+    </dl>
+    ${s.upcomingBillGapPaise ? `<p>We’ve protected an additional ${money(s.upcomingBillGapPaise)} for bills due before your next payday.</p>` : ''}
+    ${s.billGapPaise ? `<p>Bills and EMIs still need ${money(s.billGapPaise)} set aside. This can reduce the daily amount to zero even with money in a spending bucket.</p>` : ''}`);
+}
+
+function breakdown(parts) {
+  if (!parts.some(p => p.amount > 0) || parts.some(p => p.amount < 0)) return '';
+  return `<div class="split" aria-hidden="true">${parts.filter(p => p.amount > 0).map(p =>
+    `<span style="flex:${p.amount};background:${p.color}"></span>`).join('')}</div>`;
+}
+
+function readyCash() {
+  const rule = app.data.settings.overflow;
+  const dest = rule && cat(rule.categoryId);
+  if (!dest || app.period !== currentMonth()) return '';
+  const reserve = cat(app.data.settings.surplusCategoryId);
+  const excess = reserve && reserve.capPaise != null ? reserve.balancePaise - reserve.capPaise : 0;
+  const ready = Math.max(0, dest.balancePaise);
+  return `<section class="panel ready-cash">
+    <div class="between"><h2>${esc(rule.label)}</h2><strong>${money(ready)}</strong></div>
+    <p class="hint">${esc(dest.name)} · Cash still in your bank. Record a transfer only after the money leaves.</p>
+    ${reserve ? `<div class="between stat"><span>${esc(reserve.name)} · bank cash</span><strong>${money(reserve.balancePaise)} / ${money(reserve.capPaise)}</strong></div>` : ''}
+    <div class="row">${ready ? button('Record transfer','ready-transfer','','small primary') + button('Move instead','ready-move','','small ghost') : ''}
+    ${excess > 0 ? button('Move '+money(excess)+' excess','move-excess','','small ghost') : ''}</div>
+  </section>`;
+}
+
+function cashCard() {
   const d = app.data.derived;
-  const s = d.safety;
-  const targets = new Map((d.allocation?.items || d.plan.items).filter(i => i.reason !== 'surplus').map(i => [i.categoryId, i.targetPaise]));
-  const commitments = new Map(d.commitments.map(c => [c.categoryId, c]));
-  const fixed = active().filter(c => type(c) !== 'spending');
-  const everyday = active().filter(c => type(c) === 'spending');
-  const doneCount = fixed.filter(c => ['done', 'at-goal'].includes(commitments.get(c.id)?.status)).length;
-
-  const fixedBucketTypes = bucketTypes().filter(bt => bt.kind === 'fixed');
-  const filteredFixed = app.typeFilter === 'all' || !fixedBucketTypes.some(bt => bt.id === app.typeFilter)
-    ? fixed
-    : fixed.filter(c => catBucketTypeId(c) === app.typeFilter);
-  const selectedFilterBt = app.typeFilter !== 'all' ? findBucketType(app.typeFilter) : null;
-
-  const heroSub = historical()
-    ? `Remaining in everyday spending buckets at the end of ${monthName(app.period)}`
-    : app.period > currentMonth()
-      ? `Reserved for ${monthName(app.period)} everyday spending`
-      : s.daysToPayday == null
-        ? 'Money available in your everyday spending buckets'
-        : `${money(s.dailyPaise)} / day · ${s.daysToPayday} day${s.daysToPayday === 1 ? '' : 's'} until payday`;
-
-  const savingCats = active().filter(c => type(c) === 'saving');
-  const inBankSavings = savingCats.reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
-  const openingExternalSavings = savingCats.reduce((n, c) => n + (c.externalSavedPaise ?? c.openingSavedPaise ?? 0), 0);
-  const totalSavings = inBankSavings + openingExternalSavings;
-
-  const investments = d.investments || [];
-  const netInv = i => i.netInvestedPaise ?? Math.max(0, (i.openingCostPaise || 0) + (i.putInPaise || 0) - (i.tookOutPaise || 0));
-  const totalInvestedPrincipal = investments.reduce((n, i) => n + netInv(i), 0);
-  const portfolio = d.investmentTotals;
-  const totalEffectiveWorth = portfolio.estimatedWorthPaise;
-  const totalCashWaitingToInvest = investments.reduce((n, i) => n + Math.max(0, cat(i.categoryId)?.balancePaise || 0), 0);
-  const knownGains = investments.filter(i => i.gainPaise != null);
-  const totalGain = knownGains.length ? knownGains.reduce((n, i) => n + i.gainPaise, 0) : null;
-  const billsAndSipReserve = Math.max(0, s.reservedPaise - inBankSavings);
-
-  const totalBank = Math.max(1, d.bankBalancePaise);
-  const safePct = Math.max(0, Math.min(100, (s.safeToSpendPaise / totalBank) * 100));
-  const savingsPct = Math.max(0, Math.min(100 - safePct, (inBankSavings / totalBank) * 100));
-  const reservedPct = Math.max(0, Math.min(100 - safePct - savingsPct, (billsAndSipReserve / totalBank) * 100));
-  const unallocPct = Math.max(0, Math.min(100 - safePct - savingsPct - reservedPct, (Math.max(0, d.unallocatedPaise) / totalBank) * 100));
-
-  const showFundBtn = !historical() && app.data.settings.planConfirmed !== false && (!d.allocation || d.allocation.remainingPaise > 0);
-
-  return `
-    ${pageHead(
-      monthName(app.period),
-      historical() ? 'Past month snapshot' : 'This month’s overview',
-      `${monthPicker()}${showFundBtn ? button(d.allocation ? 'Top up month' : 'Fund month', 'fund', '', 'primary small') : ''}`
-    )}
-
-    ${notice()}
-
-    <section class="hero">
-      <div class="hero-main">
-        <p class="eyebrow light">Safe to spend · Everyday buckets</p>
-        <h2 class="balance">${money(s.safeToSpendPaise)}</h2>
-        <p class="hero-sub">${heroSub}</p>
-        <p class="hero-explain">${s.upcomingBillGapPaise ? `${money(s.upcomingBillGapPaise)} is also protected for bills due before payday. ` : ''}The daily guide excludes ${money(s.purchaseReservePaise)} reserved for planned purchases.</p>
-      </div>
-      <div class="hero-actions">
-        ${button('+ Log expense', 'expense', '', 'primary light')}
-        ${button('+ Log income', 'income', '', 'hero-ghost')}
-        ${button('⇄ Move money', 'move', '', 'hero-ghost')}
-        ${button('✓ Match bank', 'reconcile', '', 'hero-ghost')}
-      </div>
-      <div class="hero-foot">
-        <div class="bank-equation bank-equation-5">
-          <div class="bank-eq-total">
-            <span class="bank-eq-label">Total in bank</span>
-            <strong>${money(d.bankBalancePaise)}</strong>
-            <small>Real cash tracked</small>
-          </div>
-          <span class="bank-eq-sign" aria-hidden="true">·</span>
-          <div class="bank-eq-part">
-            <span class="bank-eq-label"><i class="dot dot-safe"></i>Safe to spend</span>
-            <strong>${money(s.safeToSpendPaise)}</strong>
-            <small>Everyday buckets</small>
-          </div>
-          <span class="bank-eq-sign" aria-hidden="true">·</span>
-          <div class="bank-eq-part">
-            <span class="bank-eq-label"><i class="dot dot-savings"></i>Cash savings</span>
-            <strong>${money(inBankSavings)}</strong>
-            <small>Savings buckets in bank</small>
-          </div>
-          <span class="bank-eq-sign" aria-hidden="true">·</span>
-          <div class="bank-eq-part">
-            <span class="bank-eq-label"><i class="dot dot-reserved"></i>Bills &amp; SIP cash</span>
-            <strong>${money(billsAndSipReserve)}</strong>
-            <small>${s.futureReservedPaise ? `Includes ${money(s.futureReservedPaise)} next mo` : 'Set aside for bills & SIPs'}</small>
-          </div>
-          <span class="bank-eq-sign" aria-hidden="true">·</span>
-          <div class="bank-eq-part ${d.unallocatedPaise < 0 ? 'is-negative' : d.unallocatedPaise > 0 ? 'is-warm' : ''}">
-            <span class="bank-eq-label"><i class="dot dot-unassigned"></i>Unassigned</span>
-            <strong>${money(d.unallocatedPaise)}</strong>
-            <small>${d.unallocatedPaise > 0 ? 'Ready to fund / assign' : d.unallocatedPaise < 0 ? 'Needs covering' : 'Every rupee assigned'}</small>
-          </div>
-        </div>
-        <div class="bank-bar" aria-hidden="true">
-          <span class="bank-bar-safe" style="width:${safePct}%"></span>
-          <span class="bank-bar-savings" style="width:${savingsPct}%"></span>
-          <span class="bank-bar-reserved" style="width:${reservedPct}%"></span>
-          <span class="bank-bar-unassigned" style="width:${unallocPct}%"></span>
-        </div>
-      </div>
-    </section>
-
-    <section class="wealth-strip" aria-label="Savings and investments summary">
-      <div class="wealth-card">
-        <span class="wealth-label">Current Savings</span>
-        <strong class="wealth-value">${money(totalSavings)}</strong>
-        <small class="wealth-sub">${savingCats.length} savings bucket${savingCats.length === 1 ? '' : 's'}${openingExternalSavings > 0 ? ` (${money(inBankSavings)} in bank)` : ' in bank'}</small>
-      </div>
-      <div class="wealth-card">
-        <span class="wealth-label">Total Invested (Put In)</span>
-        <strong class="wealth-value">${money(totalInvestedPrincipal)}</strong>
-        <small class="wealth-sub">${totalCashWaitingToInvest > 0 ? `+ ${money(totalCashWaitingToInvest)} waiting in bucket for SIP` : `Principal across ${investments.length} holding${investments.length === 1 ? '' : 's'}`}</small>
-      </div>
-      <div class="wealth-card">
-        <span class="wealth-label">${portfolio.worthComplete ? 'Portfolio Market Worth' : 'Portfolio value · incomplete'}</span>
-        <strong class="wealth-value">${money(totalEffectiveWorth)}</strong>
-        <small class="wealth-sub ${totalGain > 0 ? 'positive' : totalGain < 0 ? 'negative' : ''}">${totalGain != null ? `${totalGain >= 0 ? '+' : ''}${money(totalGain)} ${portfolio.gainComplete ? 'gain / loss' : `known gain (${portfolio.gainCount}/${portfolio.count} holdings)`}` : 'Values incomplete · update worth below'}</small>
-      </div>
-      <div class="wealth-card wealth-card-highlight">
-        <span class="wealth-label">${portfolio.worthComplete ? 'Savings + Investments' : 'Savings + Investments · estimate'}</span>
-        <strong class="wealth-value">${money(totalSavings + totalEffectiveWorth)}</strong>
-        <small class="wealth-sub">Spent in ${monthName(app.period).split(' ')[0]}: ${money(d.summary.grossSpentPaise)}</small>
-      </div>
-    </section>
-
-    <section class="panel commitments-panel">
-      <div class="panel-head">
-        <div>
-          <span class="section-step">1 · Protected first</span>
-          <h2>Fixed Commitments &amp; Goals</h2>
-          <p class="panel-sub">${fixed.length
-            ? `${doneCount} of ${fixed.length} completed this month · Organized across your bucket types.`
-            : 'No fixed commitments yet.'}</p>
-        </div>
-        <div class="panel-head-actions">
-          ${button('+ Add bucket', 'quick-add-bucket', '', 'small ghost')}
-          ${button('Manage plan & types', 'nav', 'data-view="plan"', 'small ghost')}
-        </div>
-      </div>
-      ${fixedBucketTypes.length > 0 ? `
-        <div class="type-filter-bar" role="tablist" aria-label="Filter by bucket type">
-          <button type="button" class="type-chip ${app.typeFilter === 'all' ? 'active' : ''}" data-action="filter-type" data-id="all">All types (${fixed.length})</button>
-          ${fixedBucketTypes.map(bt => {
-            const count = fixed.filter(c => catBucketTypeId(c) === bt.id).length;
-            return `<button type="button" class="type-chip ${app.typeFilter === bt.id ? 'active' : ''}" data-action="filter-type" data-id="${esc(bt.id)}">${esc(bt.icon)} ${esc(bt.name)} (${count})</button>`;
-          }).join('')}
-          <button type="button" class="type-chip type-chip-add" data-action="open-bucket-type" data-kind="fixed">+ New type</button>
-        </div>` : ''}
-      <div class="commitment-grid">
-        ${filteredFixed.map(c => commitmentCard(c, commitments.get(c.id))).join('') || `
-          <div class="empty empty-wide">
-            <p>${selectedFilterBt ? `No buckets in "${esc(selectedFilterBt.name)}" yet.` : 'Add a bill, loan, saving, or investment bucket to your plan.'}</p>
-            ${button(selectedFilterBt ? `+ Add bucket to ${selectedFilterBt.name}` : '+ Add bucket', 'quick-add-bucket', selectedFilterBt ? `data-type="${esc(selectedFilterBt.id)}"` : '', 'small primary')}
-          </div>`}
-      </div>
-    </section>
-
-    <section class="panel spending-section">
-      <div class="panel-head">
-        <div>
-          <span class="section-step">2 · Daily flexible budget</span>
-          <h2>Everyday Spending</h2>
-          <p class="panel-sub">Spend directly from these buckets. If one runs low, move money from another bucket without changing your bank balance.</p>
-        </div>
-        <div class="panel-head-actions">
-          ${button('+ Add spending bucket', 'quick-add-bucket', 'data-type="spending"', 'small ghost')}
-          ${button('⇄ Move money', 'move', '', 'small ghost')}
-        </div>
-      </div>
-      <div class="envelope-grid">
-        ${everyday.map(c => spendingCard(c, targets.get(c.id) || 0)).join('') || '<p class="empty">Add an everyday spending bucket in your Monthly Plan.</p>'}
-      </div>
-    </section>
-
-    ${investmentView()}
-    ${recentActivity()}`;
-}
-
-function commitmentCard(c, commitment) {
-  const t = type(c);
-  const bt = catBucketType(c);
-  const status = commitment?.status;
-  const done = status === 'done';
-  const atGoal = status === 'at-goal';
-  const complete = done || atGoal;
-  const target = commitment?.targetPaise || 0;
-  const paid = Math.max(0, commitment?.paidPaise || 0);
-  const remaining = commitment?.remainingPaise || 0;
-  const progress = complete ? 100 : target ? Math.min(100, Math.max(0, (paid / target) * 100)) : 0;
-  const due = commitment?.dueDate && !complete
-    ? new Date(`${commitment.dueDate}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
-    : '';
-
-  const tag = bt?.name || (t === 'bill' ? 'Bill' : t === 'loan' ? 'Loan EMI' : t === 'saving' ? 'Savings' : 'Investment');
-  const actionLabel = t === 'bill' ? (complete ? '+ Log payment' : 'Pay bill')
-    : t === 'loan' ? (complete ? '+ Log EMI' : 'Pay EMI')
-    : t === 'investment' ? (complete ? '+ Invest more' : 'Record SIP / invest')
-    : 'Transfer / save';
-
-  let statusText;
-  if (complete) {
-    statusText = atGoal
-      ? '✓ Cap / goal reached'
-      : t === 'investment'
-        ? `✓ ${money(paid || target)} invested this month`
-        : t === 'saving'
-          ? `✓ ${money(target)} monthly goal met`
-          : `✓ Paid for ${monthName(app.period).split(' ')[0]}`;
-  } else if (!target) {
-    statusText = ['bill', 'loan'].includes(t) ? 'No payment scheduled this month' : 'No monthly target set';
-  } else if (t === 'saving') {
-    statusText = `${money(remaining)} left to save this month`;
-  } else if (t === 'investment') {
-    statusText = `${money(remaining)} left to invest this month`;
-  } else {
-    statusText = `${money(remaining)} still to pay`;
-  }
-  if (commitment?.overduePaise) {
-    statusText += ` · ${money(commitment.overduePaise)} overdue from earlier`;
-  }
-
-  const inv = t === 'investment' ? app.data.derived.investments.find(i => i.categoryId === c.id) : null;
-  const invNet = inv ? (inv.netInvestedPaise ?? Math.max(0, (inv.openingCostPaise || 0) + (inv.putInPaise || 0) - (inv.tookOutPaise || 0))) : 0;
-  const invDisplay = inv ? (inv.worthPaise ?? invNet) : 0;
-  const totalSavedInBucket = Math.max(0, c.balancePaise) + (c.externalSavedPaise ?? c.openingSavedPaise ?? 0);
-
-  const primaryLabel = t === 'saving'
-    ? 'Total saved'
-    : t === 'investment'
-      ? (inv?.worthPaise != null ? (inv.worthStale ? 'Last known worth' : `Worth · ${shortDate(inv.worthDate)}`) : 'Total invested')
-      : 'Cash set aside';
-  const primaryValue = t === 'saving'
-    ? totalSavedInBucket
-    : t === 'investment'
-      ? invDisplay
-      : c.balancePaise;
-  const secondaryLabel = t === 'investment' && c.balancePaise > 0 ? 'Cash ready for SIP' : 'Monthly plan';
-  const secondaryValue = t === 'investment' && c.balancePaise > 0
-    ? money(c.balancePaise)
-    : (target > 0 ? money(target) : '—');
-
-  return `
-    <article class="commitment-card ${complete ? 'is-done' : ''} ${commitment?.overduePaise ? 'is-overdue' : ''}" style="--accent:${esc(c.color)}">
-      <div class="commitment-top">
-        <span class="env-icon" style="background:${esc(c.color)}18">${esc(c.icon)}</span>
-        <div class="commitment-title-wrap">
-          <button class="commitment-name" type="button" data-action="bucket" data-id="${c.id}">
-            <strong>${esc(c.name)}</strong>
-            <small>${c.rollover ? 'Rolls over unused cash' : 'Resets each month'}${due ? ` · Due ${due}` : ''}</small>
-          </button>
-        </div>
-        <span class="env-tag ${t}">${esc(tag)}</span>
-        ${complete ? '<span class="tick" aria-label="Done">✓</span>' : ''}
-      </div>
-
-      <div class="commitment-figures">
-        <div class="commitment-figure">
-          <span>${primaryLabel}</span>
-          <strong class="commitment-amount ${primaryValue < 0 ? 'negative' : ''}">${money(primaryValue)}</strong>
-        </div>
-        <div class="commitment-figure right">
-          <span>${secondaryLabel}</span>
-          <strong>${secondaryValue}</strong>
-        </div>
-      </div>
-
-      <div class="bar"><span style="width:${progress}%;background:${esc(c.color)}"></span></div>
-      <div class="commitment-status ${complete ? 'done' : commitment?.overduePaise ? 'overdue' : 'due'}">${statusText}</div>
-
-      <div class="commitment-foot">
-        <button type="button" class="link-btn" data-action="bucket" data-id="${c.id}">Details${['bill', 'loan'].includes(t) ? ' / mark paid' : ''}</button>
-        ${button(actionLabel, 'expense', `data-id="${c.id}"`, complete ? 'small ghost' : 'small primary')}
-      </div>
-    </article>`;
+  const balance = kind => app.data.categories.filter(c => type(c) === kind).reduce((n, c) => n + c.balancePaise, 0);
+  const spending = balance('spending');
+  const savings = balance('saving');
+  const future = d.safety.futureReservedPaise;
+  const fixed = balance('bill') + balance('loan');
+  const investments = balance('investment');
+  const parts = [
+    {label:'Spending buckets', amount:spending, color:'#287c60'},
+    {label:'Cash savings', amount:savings, color:'#87b69c'},
+    {label:'Bills & EMIs', amount:fixed, color:'#e6b77d'},
+    {label:'Cash for investments', amount:investments, color:'#7b92be'},
+    {label:'Next cycle', amount:future, color:'#8d82bd'},
+    {label:'Unassigned', amount:d.unallocatedPaise, color:'#7897bf'}
+  ].filter((p,j) => j < 3 || p.amount);
+  return `<section class="panel cash">
+    <div class="between"><span class="row">${icon('bank')} Bank balance</span>${link('Match bank','reconcile','','right')}</div>
+    <h2>${money(d.bankBalancePaise)}</h2>
+    ${parts.reduce((n,p) => n + p.amount, 0) === d.bankBalancePaise ? breakdown(parts) : ''}
+    ${parts.map(p => `<div class="between stat"><span class="row"><i style="background:${p.color}"></i>${p.label}</span>
+      <strong class="${p.amount < 0 ? 'negative' : ''}">${money(p.amount)}</strong></div>`).join('')}
+    <div class="row cash-actions">${button(icon('plus')+'Income','income')}${button(icon('activity')+'Move','move')}</div>
+  </section>`;
 }
 
 function spendingCard(c, target) {
+  const spent = Math.max(0, app.data.derived.summary.spentByCategory[c.id] || 0);
   const over = c.balancePaise < 0;
-  const unfunded = !app.data.derived.allocation && c.balancePaise === 0 && !historical();
-  const spent = Math.max(0, app.data.derived.summary.spentByCategory?.[c.id] || 0);
-  const totalPool = Math.max(target, c.balancePaise + spent);
-  const remainingPct = over ? 0 : totalPool > 0 ? Math.min(100, Math.max(0, (c.balancePaise / totalPool) * 100)) : 0;
+  const pool = Math.max(target, c.balancePaise + spent);
+  const pct = pool ? Math.max(0, c.balancePaise / pool * 100) : 0;
+  const id = esc(c.id);
+  const planned = !(c.includeInDailyGuide ?? !c.rollover);
+  return `<div class="bucket-row">
+    <button class="bucket-main" data-action="bucket" data-id="${id}">
+      ${bucketIcon(c)}
+      <span class="bucket-copy">
+        <span class="between"><strong>${esc(c.name)}</strong>
+          <strong class="${over ? 'negative' : ''}">${money(Math.abs(c.balancePaise))} <small>${over ? 'over' : 'left'}</small></strong></span>
+        <span class="bar"><span style="width:${pct}%;background:${esc(c.color)}"></span></span>
+        <small class="between"><span>${money(spent)} spent</span>
+          <span>${planned ? 'Planned · ' : ''}${target ? money(target) + ' budget' : 'No target'}</span></small>
+      </span>
+    </button>
+    ${over ? button('Cover','move',`data-to="${id}"`,'danger small') :
+      button(icon('plus'), 'expense', `data-id="${id}" aria-label="Add ${esc(c.name)} expense"`, 'round')}
+  </div>`;
+}
 
-  return `
-    <article class="env-card ${over ? 'is-over' : ''}" style="--accent:${esc(c.color)}">
-      <div class="env-head">
-        <span class="env-icon" style="background:${esc(c.color)}18">${esc(c.icon)}</span>
-        <button class="env-name" type="button" data-action="bucket" data-id="${c.id}">
-          <strong>${esc(c.name)}</strong>
-          <small>${target ? `${money(target)} monthly plan` : 'No monthly plan'}${c.rollover ? ' · Rolls over' : ''}</small>
-        </button>
-        ${button('+ Spend', 'expense', `data-id="${c.id}" aria-label="Add ${esc(c.name)} expense"`, 'small ghost')}
+function commitmentRow(item) {
+  const c = cat(item.categoryId);
+  const id = esc(c.id);
+  const isBill = ['bill','loan'].includes(item.type);
+  const status = item.status === 'at-goal' ? 'Goal reached' : item.status === 'done'
+    ? (isBill ? 'Paid' : item.type === 'saving' ? 'Saved' : 'Invested') : 'No payment scheduled';
+  const action = {loan:'Record EMI', investment:'Invest', saving:'Transfer', bill:'Log payment'}[item.type];
+  const pending = item.remainingPaise > 0;
+  const details = [catBucketType(c).name];
+  if (pending && item.dueDate) details.push('Due ' + shortDate(item.dueDate));
+  if (item.overduePaise) details.push(money(item.overduePaise) + ' overdue from earlier cycles');
+  if (pending && item.paidPaise > 0) details.push(money(item.paidPaise) + ' of ' + money(item.targetPaise) + ' complete');
+  return `<div class="bucket-row commitment">
+    <button class="bucket-main" data-action="bucket" data-id="${id}">
+      ${bucketIcon(c)}
+      <span class="bucket-copy">
+        <span class="between"><strong>${esc(c.name)}</strong>
+          <strong>${pending ? money(item.remainingPaise) + ' left' : status}</strong></span>
+        <small class="${item.overduePaise ? 'negative' : ''}">${esc(details.join(' · '))}</small>
+      </span>
+    </button>
+    ${pending ? button(action,'expense',`data-id="${id}"`,'small ghost') : link('Details','bucket',`data-id="${id}"`,'right')}
+  </div>`;
+}
+
+function commitmentsView() {
+  const items = app.data.derived.commitments;
+  const pending = items.filter(i => i.remainingPaise || i.overduePaise)
+    .sort((a,b) => Number(!!b.overduePaise) - Number(!!a.overduePaise) || (a.dueDate || 'z').localeCompare(b.dueDate || 'z'));
+  const types = bucketTypes().filter(bt => bt.kind === 'fixed');
+  const filter = types.find(bt => bt.id === app.typeFilter);
+  const filtered = filter ? items.filter(i => catBucketTypeId(cat(i.categoryId)) === filter.id) : items;
+  const filterButton = (id,label,selected) => button(esc(label),'filter-type',`data-id="${esc(id)}" aria-pressed="${selected}"`,`type-chip ${selected ? 'active' : ''}`);
+  return `<section class="panel obligations">
+    <div class="between"><h2 tabindex="-1" id="bills-heading">Bills & goals</h2>${toView('Monthly plan','plan')}</div>
+    <div class="pending-items">${pending.length ? pending.map(commitmentRow).join('') : '<p class="hint">No payments or goals outstanding this cycle.</p>'}</div>
+    <details class="all-buckets" ${app.showCommitments ? 'open' : ''}>
+      <summary>All commitments (${items.length})</summary>
+      <div class="type-filter-bar">
+        ${filterButton('all','All',!filter)}
+        ${types.map(bt => filterButton(bt.id,bt.name,bt === filter)).join('')}
+        ${button('+ New type','open-bucket-type','data-kind="fixed"','type-chip')}
       </div>
+      ${filtered.map(commitmentRow).join('') || '<p>No buckets in this group yet.</p>'}
+      ${button('+ Add bucket','quick-add-bucket',filter ? `data-type="${esc(filter.id)}"` : '', 'plain')}
+    </details>
+  </section>`;
+}
 
-      <div class="env-balance-row">
-        <div>
-          <div class="env-amount">${money(c.balancePaise)}</div>
-          <div class="env-target">
-            ${over
-              ? `Overspent by ${money(-c.balancePaise)}`
-              : unfunded
-                ? `Waiting to fund month (${money(target)} planned)`
-                : `Available to spend right now`}
+function wealthTotals() {
+  const savings = active().filter(c => type(c) === 'saving')
+    .reduce((n,c) => n + Math.max(0,c.balancePaise) + (c.externalSavedPaise ?? c.openingSavedPaise ?? 0), 0);
+  const portfolio = app.data.derived.investmentTotals;
+  const invested = portfolio.estimatedWorthPaise;
+  return { savings, invested, total: savings + invested, complete: portfolio.worthComplete };
+}
+
+function wealthCard() {
+  const w = wealthTotals();
+  return `<section class="panel wealth-card">
+    <div class="between"><h2>Wealth</h2>${toView('View details','wealth')}</div>
+    <div class="between stat"><span class="row">${icon('shield')}Savings</span><strong>${money(w.savings)}</strong></div>
+    <div class="between stat"><span class="row">${icon('trend')}Investments</span><strong>${money(w.invested)}</strong></div>
+    ${!w.complete ? '<small>Estimate only. Some investment values are missing or out of date.</small>' : ''}
+  </section>`;
+}
+
+function dashboardView() {
+  const d = app.data.derived;
+  const targets = new Map((d.allocation?.items || d.plan.items).filter(i => i.reason !== 'surplus').map(i => [i.categoryId,i.targetPaise]));
+  const spending = active().filter(c => type(c) === 'spending');
+  const canFund = !historical() && app.data.settings.planConfirmed !== false && (!d.allocation || d.allocation.remainingPaise > 0);
+  return `${pageHead('Overview', '', monthPicker() + logExpense())}
+    ${notice()}
+    <div class="overview-grid">
+      ${guide()}
+      ${cashCard()}
+      <section class="panel spending">
+        <div class="between"><h2>Spending buckets</h2>${link('Move money','move','','activity')}</div>
+        ${d.safety.billGapPaise > 0 ? `<p class="hint">Bills and EMIs need ${money(d.safety.billGapPaise)} more. ${button('Review bills', 'review-bills', '', 'plain')}</p>` : ''}
+        ${spending.map(c => spendingCard(c, targets.get(c.id) || 0)).join('') || '<p class="empty">Add a bucket for everyday spending.</p>'}
+        <div class="between bucket-tools">
+          ${button('+ Add bucket','quick-add-bucket','data-type="spending"','plain')}
+          <small>${money(d.summary.grossSpentPaise)} spent incl. bills</small>
+        </div>
+      </section>
+      <div class="side-stack">
+        ${readyCash()}
+        ${recentActivity()}
+        ${wealthCard()}
+        ${canFund && d.unallocatedPaise <= 0 ? button(d.allocation ? 'Review top-up' : 'Review funding', 'fund') : ''}
+      </div>
+      ${commitmentsView()}
+    </div>`;
+}
+
+function wealthView() {
+  const w = wealthTotals();
+  const d = app.data.derived;
+  const savings = active().filter(c => type(c) === 'saving');
+  const gain = d.investmentTotals.gainPaise;
+  const share = w.total > 0 ? w.invested / w.total * 100 : 0;
+  const savingType = bucketTypes().find(bt => bt.behavior === 'saving')?.id || 'saving';
+  return `${pageHead('Savings & investments', '', monthPicker())}
+    ${app.period !== currentMonth() ? button('Back to this cycle', 'this-month', '', 'plain') : ''}
+    ${readyCash()}
+    <div class="wealth-grid">
+      <section class="panel holdings">
+        <h2>Combined value${w.complete ? '' : ' · estimate'}</h2>
+        <div class="holdings-main">
+          <div class="ring" style="--portion:${share}%;${w.total ? '' : 'background:var(--line)'}"><strong>${money(w.total)}</strong></div>
+          <div>
+            <div class="row"><i style="background:var(--green)"></i>Investments</div>
+            <strong>${money(w.invested)}</strong>
+            <div class="row"><i style="background:#9ccbb8"></i>Savings</div>
+            <strong>${money(w.savings)}</strong>
           </div>
         </div>
-      </div>
-
-      <div class="bar"><span style="width:${remainingPct}%;background:${over ? 'var(--danger)' : esc(c.color)}"></span></div>
-
-      <div class="env-foot">
-        <span>${spent > 0 ? `${money(spent)} spent this month` : 'No spending yet'}</span>
-        ${over
-          ? button('Cover overspend', 'move', `data-to="${c.id}"`, 'small danger')
-          : `<strong>${target ? `${Math.round(remainingPct)}% left` : '—'}</strong>`}
-      </div>
-    </article>`;
+        <div class="between stat"><span>${d.investmentTotals.gainComplete ? 'Investment gain / loss' : 'Known gain / loss'}</span>
+          <strong class="${gain < 0 ? 'negative' : 'positive'}">${gain == null ? '—' : (gain > 0 ? '+' : '') + money(gain)}</strong></div>
+        ${!w.complete ? '<small>Includes last known values or recorded costs where available. Some holdings may be missing.</small>' : ''}
+      </section>
+      <section class="panel">
+        <div class="between"><h2>Savings goals</h2>${button('+ Add goal','quick-add-bucket',`data-type="${esc(savingType)}"`,'plain')}</div>
+        ${savings.map(c => {
+          const external = c.externalSavedPaise ?? c.openingSavedPaise ?? 0;
+          const saved = Math.max(0,c.balancePaise) + external;
+          const target = d.commitments.find(i => i.categoryId === c.id);
+          return `<div class="bucket-row"><button class="bucket-main" data-action="bucket" data-id="${esc(c.id)}">
+            ${bucketIcon(c)}<span class="bucket-copy">
+              <span class="between"><strong>${esc(c.name)}</strong><strong>${money(saved)}</strong></span>
+              <small>${money(c.balancePaise)} in bank · ${money(external)} outside</small>
+              ${target?.targetPaise ? `<span class="bar"><span style="width:${100 * Math.max(0,target.status === 'at-goal' ? 1 : target.progress)}%"></span></span>
+                <small>${target.status === 'at-goal' ? 'Goal reached' : money(target.paidPaise) + ' of ' + money(target.targetPaise) + ' this cycle'}</small>` : ''}
+            </span>${icon('right')}</button></div>`;
+        }).join('') || '<p class="hint">Add a savings bucket to track your progress.</p>'}
+        ${toView('Manage monthly plan','plan')}
+      </section>
+    </div>
+    ${investmentView()}`;
 }
 
 function investmentView() {
   const investments = app.data.derived.investments;
-  if (historical()) return '';
   const commitments = new Map(app.data.derived.commitments.map(c => [c.categoryId, c]));
   const netInv = i => i.netInvestedPaise ?? Math.max(0, (i.openingCostPaise || 0) + (i.putInPaise || 0) - (i.tookOutPaise || 0));
   const totalInvested = investments.reduce((n, i) => n + netInv(i), 0);
@@ -751,19 +620,18 @@ function investmentView() {
     <section class="panel investment-panel">
       <div class="panel-head">
         <div>
-          <span class="section-step">Multi-Bucket Portfolio · Outside bank cash</span>
-          <h2>Investment Buckets &amp; Holdings (${investments.length})</h2>
-          <p class="panel-sub">Total invested updates automatically whenever you log a SIP or set your opening holdings. Update market worth anytime to track gain/loss.</p>
+          <h2>Investment holdings (${investments.length})</h2>
+          <p class="panel-sub">Update the market value after a contribution or withdrawal to see your gain or loss.</p>
         </div>
         <div class="panel-head-actions">
-          ${button('+ Add investment bucket', 'quick-add-bucket', `data-type="${esc(invBucketType)}"`, 'small primary')}
+          ${button('+ Add investment', 'quick-add-bucket', `data-type="${esc(invBucketType)}"`, 'small primary')}
         </div>
       </div>
 
       ${investments.length ? `
         <div class="investment-summary-bar investment-summary-4">
           <div>
-            <span>Cash waiting for SIP</span>
+            <span>Cash awaiting transfer</span>
             <strong>${money(totalCashWaiting)}</strong>
           </div>
           <div>
@@ -791,14 +659,14 @@ function investmentView() {
               : `${gain >= 0 ? '+' : ''}${money(gain)}`;
             return `
               <div class="investment-row">
-                <span class="env-icon" style="background:${esc(i.color || '#23735f')}18">${esc(i.icon || '📈')}</span>
+                ${bucketIcon(i)}
                 <div class="investment-name">
                   <button type="button" class="commitment-name" data-action="bucket" data-id="${i.categoryId}">
                     <strong>${esc(i.name)}${i.archived ? '<span class="paused">Paused</span>' : ''}</strong>
                   </button>
                   <small>${commitment?.targetPaise ? `Monthly plan: ${money(commitment.targetPaise)}/mo · ` : ''}${i.worthStale
-                    ? 'New SIP/withdrawal logged — update market worth'
-                    : `SIPs logged: ${money(i.putInPaise || 0)}${i.openingCostPaise ? ` + Prior: ${money(i.openingCostPaise)}` : ''}`}</small>
+                    ? 'Transfer recorded · update market worth'
+                    : `Contributions: ${money(i.putInPaise || 0)}${i.openingCostPaise ? ` + Prior: ${money(i.openingCostPaise)}` : ''}`}</small>
                 </div>
                 <div class="investment-metrics">
                   <div class="investment-metric">
@@ -819,39 +687,33 @@ function investmentView() {
                   </div>
                 </div>
                 <div class="investment-actions">
-                  ${!i.archived ? button('Invest', 'expense', `data-id="${i.categoryId}"`, 'small ghost') : button('Record withdrawal', 'withdraw', `data-id="${i.categoryId}"`, 'small ghost')}
+                  ${!i.archived ? button('Invest', 'expense', `data-id="${i.categoryId}"`, 'small ghost') : ''}
+                  ${button('Withdraw', 'withdraw', `data-id="${i.categoryId}"`, 'small ghost')}
                   ${button('Update worth', 'worth', `data-id="${i.categoryId}"`, 'small ghost')}
                 </div>
               </div>`;
           }).join('')}
-        </div>` : `<p class="empty">No investment buckets yet. Click <strong>+ Add investment bucket</strong> to track SIPs, PPF, stocks, or gold.</p>`}
+        </div>` : `<p class="empty">No investment buckets yet. Click <strong>+ Add investment</strong> to track SIPs, PPF, stocks, or gold.</p>`}
     </section>`;
 }
 
 function recentActivity() {
-  const rows = [...app.data.transactions]
+  const rows = app.data.transactions.filter(t => cycleKey(t.date) === app.period)
     .sort((a, b) => `${b.date}${b.createdAt || ''}`.localeCompare(`${a.date}${a.createdAt || ''}`))
-    .slice(0, 5);
+    .slice(0, 4);
 
   return `
     <section class="panel recent-panel">
-      <div class="panel-head">
-        <div>
-          <span class="section-step">Latest ledger entries</span>
-          <h2>Recent Activity</h2>
-          <p class="panel-sub">Click any entry to edit, reverse, or delete it.</p>
-        </div>
-        ${button('View all →', 'nav', 'data-view="transactions"', 'small ghost')}
-      </div>
+      <div class="between"><h2>Recent activity</h2>${toView('View all','transactions')}</div>
       ${rows.length
         ? `<div class="recent-list">
             ${rows.map(t => {
               const c = cat(t.categoryId);
               const incoming = t.direction === 'in';
-              const tag = t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (incoming ? 'Withdrawal' : 'Transfer out') : (incoming ? 'Refund' : 'Expense');
+              const tag = t.startsCycle ? 'Salary · cycle start' : t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (incoming ? 'Withdrawal' : 'Transfer out') : (incoming ? 'Refund' : 'Expense');
               return `
                 <button class="recent-row" type="button" data-action="edit" data-id="${t.id}">
-                  <span class="recent-icon" style="background:${c ? esc(c.color) : '#8a8376'}18">${c ? esc(c.icon) : (t.kind === 'income' ? '↓' : '•')}</span>
+                  ${c ? bucketIcon(c) : icon(incoming ? 'in' : 'up')}
                   <span class="recent-main">
                     <strong>${esc(t.description)}</strong>
                     <small>${shortDate(t.date)} · ${esc(c?.name || tag)}</small>
@@ -860,7 +722,7 @@ function recentActivity() {
                 </button>`;
             }).join('')}
           </div>`
-        : `<p class="empty">No transactions logged yet. Use <strong>+ Log expense</strong> or <strong>+ Log income</strong> as money moves.</p>`}
+        : `<p class="empty">No transactions in ${monthName(app.period)} yet.</p>`}
     </section>`;
 }
 
@@ -894,22 +756,23 @@ function planView() {
 
   return `
     ${pageHead(
-      'Monthly Salary Plan',
-      'Bucket types, rules & monthly division',
-      button('+ Add Bucket Type', 'open-bucket-type', '', 'primary small')
+      'Monthly plan',
+      'Decide how to split your salary.',
+      button('+ Add bucket type', 'open-bucket-type', '', 'primary small')
     )}
 
     ${s.planConfirmed === false ? `
       <div class="notice warn flow-banner">
         <div class="notice-copy">
           <span class="step-pill">Step 1 of 2 · Customize your plan</span>
-          <strong>Make this monthly plan yours, then click Save plan.</strong>
+          <strong>Make this cyclely plan yours, then click Save plan.</strong>
           <p>Adjust your expected salary and bucket amounts below. You can add multiple buckets under any Bucket Type (like Investments or Bills), configure Bucket Type rules, and drag the self-adjusting spending sliders.</p>
         </div>
       </div>` : ''}
 
-    <p class="hint">Funded months keep their saved rules. New bills start in their first due month; use bill Details to change an existing bill this month. Scheduled bills are funded in their due month.</p>
+    <p class="hint plan-hint">Changes apply the next time you fund a cycle. New bills start when due. To adjust this cycle’s bill, open it in Overview.</p>
     <form data-form="plan" id="plan-form" novalidate>
+      ${s.paydayCycles ? `<p class="hint plan-hint">Choose Salary received under Income to start each cycle. Your usual payday sets the daily guide. Your current cycle runs ${monthName(currentMonth())}. Shorter months use their last day. Changes apply from the next unfunded payday.</p>` : ''}
       <div class="plan-controls">
         ${amountField('Expected monthly take-home salary', 'income', rupees(s.monthlyIncomePaise))}
         <label class="field">
@@ -918,8 +781,8 @@ function planView() {
         </label>
         <div class="plan-control-note">
           <span class="eyebrow">How the plan works</span>
-          <strong>Salary − Fixed Commitments = Everyday Spending</strong>
-          <small>Number fields step by ₹10. Spending sliders automatically self-adjust to maintain 100%.</small>
+          <strong>Salary − fixed amounts = spending budget</strong>
+          <small>Changing a spending share adjusts the unlocked buckets to keep the total at 100%.</small>
         </div>
       </div>
 
@@ -929,9 +792,9 @@ function planView() {
         <div class="waterfall-banner">
           <div class="waterfall-banner-top">
             <div>
-              <span class="step-pill">Part 1 · Fixed Rupee Bucket Types (₹)</span>
-              <h2>Fixed Monthly Commitments &amp; Goals</h2>
-              <p>Each bucket type has its own configurable rules and can hold as many buckets as you need (e.g., multiple SIPs under Investments, or multiple bills under Bills).</p>
+              <span class="step-pill">1 · Fixed amounts</span>
+              <h2>Bills, savings &amp; investments</h2>
+              <p>Set the rupee amount for each bucket. Open Type rules to change funding priority and rollover defaults.</p>
             </div>
             ${button('+ Add Fixed Bucket Type', 'open-bucket-type', 'data-kind="fixed"', 'small ghost')}
           </div>
@@ -968,8 +831,8 @@ function planView() {
         <div class="waterfall-banner">
           <div class="waterfall-banner-top">
             <div>
-              <span class="step-pill">Part 2 · Self-Adjusting Percentage Shares (Always 100%)</span>
-              <h2>Everyday Spending Bucket Types</h2>
+              <span class="step-pill">2 · Percentage shares</span>
+              <h2>Spending buckets</h2>
               <p>Drag any slider or type a percentage—the other unlocked spending buckets automatically rebalance so the total stays at 100%. Click 🔒 to lock a bucket’s share.</p>
             </div>
             <div class="plan-section-actions">
@@ -1009,18 +872,18 @@ function planView() {
       <section class="panel plan-advanced">
         <div class="plan-advanced-head">
           <div>
-            <span class="section-step">Part 3 · Leftover &amp; Surplus Rule</span>
-            <h3>Where should extra money go when funding?</h3>
-            <p class="hint">When non-rollover buckets reset or your income exceeds the plan, any extra cash can automatically sweep into an eligible goal bucket.</p>
+            <span class="section-step">3 · Leftovers</span>
+            <h3>Where should extra cash go?</h3>
+            <p class="hint">After funding your plan, fill this bucket first. Choose savings to set a cash limit and direct the rest elsewhere.</p>
           </div>
           <label class="field">
-            <span>Send surplus to</span>
+            <span>Send surplus to first</span>
             <select name="surplus">
               <option value="">Keep in Unassigned</option>
               <optgroup label="Split equally across a bucket type">
                 ${allTypes.filter(bt => bt.allowSurplus && !['bill', 'spending'].includes(bt.behavior) && active().some(c => catBucketTypeId(c) === bt.id)).map(bt => `<option value="type:${esc(bt.id)}" ${s.surplusCategoryId === `type:${bt.id}` ? 'selected' : ''}>All buckets in ${esc(bt.name)} (split equally)</option>`).join('')}
               </optgroup>
-              <optgroup label="Send 100% to a single bucket">
+              <optgroup label="Single bucket">
                 ${active().filter(c => {
                   const bt = catBucketType(c);
                   return bt?.allowSurplus !== undefined ? bt.allowSurplus && !['bill', 'spending'].includes(type(c)) : ['saving', 'investment'].includes(type(c));
@@ -1029,12 +892,30 @@ function planView() {
             </select>
           </label>
         </div>
+        <div class="overflow-rule" ${type(cat(s.surplusCategoryId) || {}) === 'saving' ? '' : 'hidden'}>
+          <div class="form-grid">
+            ${amountField('Cash limit in this bucket', 'reserveLimit', rupees(cat(s.surplusCategoryId)?.capPaise), false, 'No limit')}
+            <label class="field"><span>When full, send extra cash to</span>
+              <select name="overflowTo">
+                <option value="">Keep in Unassigned</option>
+                ${active().filter(c=>['saving','investment'].includes(type(c)) && !c.targetPaise && c.rollover && c.capPaise == null).map(c=>`<option value="${esc(c.id)}" ${s.overflow?.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                <option value="new:investment">+ New investment bucket</option>
+                <option value="new:saving">+ New savings bucket</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid" data-overflow-details ${s.overflow ? '' : 'hidden'}>
+            <label class="field" data-new-destination hidden><span>Bucket name</span><input name="overflowName" maxlength="40" value="Short-term investment"></label>
+            <label class="field"><span>Display label</span><input name="readyLabel" maxlength="40" value="${esc(s.overflow?.label || 'Ready to invest')}"></label>
+          </div>
+          <p class="hint" data-flow-hint>Leave the limit blank to keep saving here. Overflow buckets have no fixed monthly payment. Money stays in your bank until you transfer it.</p>
+        </div>
       </section>
 
       <div class="plan-save" ${app.dirty || s.planConfirmed === false ? '' : 'hidden'}>
         <div>
           <strong>${s.planConfirmed === false ? 'Step 1 complete? Save your plan to continue.' : 'You have unsaved changes to your monthly plan.'}</strong>
-          <p class="fine">Applies when you next fund a month. Existing funded budgets keep their snapshot.</p>
+          <p class="fine">Applies when you next fund a cycle. Existing funded budgets keep their snapshot.</p>
         </div>
         <button class="btn primary" type="submit">${s.planConfirmed === false ? 'Save plan & continue →' : 'Save plan'}</button>
       </div>
@@ -1125,7 +1006,7 @@ function planRow(c) {
             <div class="plan-options-checks">
               <label class="check">
                 <input name="rollover" type="checkbox" ${c.rollover ? 'checked' : ''}>
-                Keep leftover cash for next month
+                Keep leftover cash for next cycle
               </label>
               ${behavior === 'spending' ? `<label class="check"><input name="includeInDailyGuide" type="checkbox" ${(c.includeInDailyGuide ?? !c.rollover) ? 'checked' : ''}>Include in daily spending guide</label>` : ''}
               ${['bill', 'loan'].includes(behavior) && app.data.settings.planConfirmed === false ? `
@@ -1226,9 +1107,38 @@ function rebalancePercentages(changedRow = null, sourceInput = null) {
   });
 }
 
+function syncOverflow(form, input) {
+  const fields = form.elements;
+  const row = $$('.plan-line',form).find(r => r.dataset.cat === fields.surplus.value);
+  const panel = $('.overflow-rule',form);
+  panel.hidden = !row || row.dataset.type !== 'saving';
+  if (panel.hidden) return;
+  const cap = $('[name=cap]',row);
+  if (input === fields.reserveLimit) cap.value = input.value;
+  else fields.reserveLimit.value = cap.value;
+  const choice = fields.overflowTo.value;
+  $('[data-overflow-details]',form).hidden = !choice;
+  $('[data-new-destination]',form).hidden = !choice.startsWith('new:');
+  if (input === fields.overflowTo) {
+    const saving = choice === 'new:saving' || cat(choice)?.type === 'saving';
+    if (['Short-term investment','Extra savings'].includes(fields.overflowName.value)) fields.overflowName.value = saving ? 'Extra savings' : 'Short-term investment';
+    if (['Ready to invest','Ready to save'].includes(fields.readyLabel.value)) fields.readyLabel.value = saving ? 'Ready to save' : 'Ready to invest';
+  }
+  const limit = cap.value === '' ? null : paise(cap.value);
+  const name = $('[name=name]',row).value;
+  const dest = choice.startsWith('new:') ? fields.overflowName.value : cat(choice)?.name || 'Unassigned';
+  $('[data-flow-hint]',form).textContent = limit == null
+    ? (choice ? 'Enter a cash limit to use overflow.' : 'No limit. All extra cash stays in ' + name + '.')
+    : `Keep up to ${money(limit)} in ${name}. Extra cash goes to ${dest} when funding is complete. ` +
+      (choice ? 'No fixed payment. Cash stays in your bank until you record a transfer.' : '');
+}
+
 function collectPlan() {
   const f = $('#plan-form');
+  const choice = $('.overflow-rule',f).hidden ? '' : f.elements.overflowTo.value;
   return {
+    overflow: choice ? {label:f.elements.readyLabel.value, ...(choice.startsWith('new:')
+      ? {createType:choice.slice(4), name:f.elements.overflowName.value} : {categoryId:choice})} : null,
     monthlyIncomePaise: paise(f.elements.income.value),
     paydayDay: Number(f.elements.payday.value),
     surplusCategoryId: f.elements.surplus.value || null,
@@ -1270,16 +1180,23 @@ function updatePlanTotal() {
   if (!f) return;
   const p = collectPlan();
   const previewPeriod = app.period >= currentMonth() ? app.period : currentMonth();
-  const fixed = p.categories.filter(c => c.kind === 'fixed').reduce((n, c) => n + (['bill', 'loan'].includes(c.type) ? scheduledAmount(c, previewPeriod) : c.targetPaise), 0);
-  const peak = peakFixedPlan(p.categories, currentMonth());
+  const fixed = p.categories.filter(c => c.kind === 'fixed').reduce((n, c) => n + (['bill', 'loan'].includes(c.type) ? scheduledAmount(c, previewPeriod, app.data.settings) : c.targetPaise), 0);
+  const peak = peakFixedPlan(p.categories, currentMonth(), app.data.settings);
   const share = p.categories.filter(c => c.kind === 'flex').reduce((n, c) => n + c.percent, 0);
   const hasFlex = p.categories.some(c => c.kind === 'flex');
   const shareValid = !hasFlex || Math.abs(share - 100) < 0.01;
   const valid = p.monthlyIncomePaise > 0 && peak.amountPaise <= p.monthlyIncomePaise && shareValid;
   const income = p.monthlyIncomePaise || 0;
   const spending = Math.max(0, income - fixed);
-  const fixedPct = income ? Math.min(100, (fixed / income) * 100) : 0;
-  const spendingPct = income ? Math.min(100, (spending / income) * 100) : 0;
+  const totalFor = type => p.categories.filter(c => c.type === type).reduce((sum,c) => sum + c.targetPaise, 0);
+  const savings = totalFor('saving');
+  const investments = totalFor('investment');
+  const split = [
+    {label:'Bills & EMIs', amount:fixed - savings - investments, color:'#22694f'},
+    {label:hasFlex ? 'Everyday' : 'Unplanned', amount:spending, color:'#68b498'},
+    {label:'Savings', amount:savings, color:'#7196c6'},
+    {label:'Investments', amount:investments, color:'#ae91ce'}
+  ];
 
   for (const row of $$('.plan-line[data-kind="flex"]', f)) {
     const pct = Number($('[name=percent]', row)?.value || 0);
@@ -1299,7 +1216,7 @@ function updatePlanTotal() {
       const pctSum = rows.reduce((n, r) => n + Number($('[name=percent]', r)?.value || 0), 0);
       subtotalEl.textContent = `· ${Number(pctSum.toFixed(1))}% (${money(Math.round((spending * pctSum) / 100))}/mo)`;
     } else {
-      const rupeeSum = p.categories.filter(c => c.bucketTypeId === btId).reduce((n,c) => n + (['bill', 'loan'].includes(c.type) ? scheduledAmount(c, previewPeriod) : c.targetPaise), 0);
+      const rupeeSum = p.categories.filter(c => c.bucketTypeId === btId).reduce((n,c) => n + (['bill', 'loan'].includes(c.type) ? scheduledAmount(c, previewPeriod, app.data.settings) : c.targetPaise), 0);
       subtotalEl.textContent = `· ${money(rupeeSum)} / mo`;
     }
   }
@@ -1312,27 +1229,16 @@ function updatePlanTotal() {
       : `Reduce by ${Math.abs(shareDiff)}% to reach 100%`;
 
   $('#plan-summary').innerHTML = `
+    <div class="between"><strong>Salary split · ${monthName(previewPeriod)}</strong><span>Fixed total ${money(fixed)}</span></div>
+    ${breakdown(split)}
     <div class="plan-totals">
-      <div>
-        <span>1. Fixed commitments · ${shortMonth(previewPeriod)}</span>
-        <strong>${money(fixed)}</strong>
-        <small>${fixedPct.toFixed(0)}% of salary (${money(income)})</small>
-      </div>
-      <div>
-        <span>2. Left for everyday spending</span>
-        <strong>${money(spending)}</strong>
-        <small>${spendingPct.toFixed(0)}% of salary</small>
-      </div>
-      <div class="${shareValid ? '' : 'negative'}">
-        <span>3. Spending shares total</span>
-        <strong>${Number(share.toFixed(2))}%</strong>
-        <small>${shareHint}</small>
-      </div>
+      ${split.map(part => `<div>
+        <span class="row"><i style="background:${part.color}"></i>${part.label}</span>
+        <strong>${money(part.amount)}</strong>
+        <small>${income ? Number((part.amount * 100 / income).toFixed(1)) + '% of salary' : '—'}</small>
+      </div>`).join('')}
     </div>
-    <div class="plan-meter" aria-hidden="true">
-      <span style="width:${fixedPct}%"></span>
-      <i style="width:${spendingPct}%"></i>
-    </div>
+    ${hasFlex ? `<p class="hint ${shareValid ? '' : 'negative'}">Spending shares · ${shareHint}</p>` : ''}
     ${!valid ? `<p class="negative plan-error">${peak.amountPaise > income ? `Fixed commitments in ${monthName(peak.period)} (${money(peak.amountPaise)}) exceed your salary (${money(income)}). ` : ''}${!shareValid ? `Everyday spending percentages must add up to 100% (currently ${Number(share.toFixed(2))}%).` : ''}</p>` : ''}`;
 
   const bar = $('.plan-save', f);
@@ -1347,15 +1253,14 @@ function updatePlanTotal() {
 
 function activityView() {
   const rows = [];
-  for (const t of app.data.transactions.filter(t => t.date.startsWith(app.period))) {
+  for (const t of app.data.transactions.filter(t => cycleKey(t.date) === app.period)) {
     const c = cat(t.categoryId);
-    const bt = c ? catBucketType(c) : null;
-    const typeBadge = t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (t.direction === 'in' ? 'Withdrawal' : 'Transfer out') : (t.direction === 'in' ? 'Refund' : 'Expense');
+    const typeBadge = t.startsCycle ? 'Salary · cycle start' : t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (t.direction === 'in' ? 'Withdrawal' : 'Transfer out') : (t.direction === 'in' ? 'Refund' : 'Expense');
     rows.push({
       key: `${t.date}${t.createdAt}`,
       date: t.date,
       label: t.description,
-      detail: `${c?.name || typeBadge}${bt ? ` (${bt.name})` : ''}${c ? ` · ${typeBadge}` : ''}`,
+      detail: `${c?.name || typeBadge}${c ? ` · ${typeBadge}` : ''}`,
       amount: (t.direction === 'in' ? 1 : -1) * t.amountPaise,
       kind: t.kind,
       id: t.id,
@@ -1364,7 +1269,7 @@ function activityView() {
       color: c?.color || '#8a8376'
     });
   }
-  for (const m of app.data.moves.filter(m => (m.date || m.createdAt).startsWith(app.period))) {
+  for (const m of app.data.moves.filter(m => (m.budgetPeriod || cycleKey(m.date || m.createdAt)) === app.period)) {
     rows.push({
       key: `${m.date || m.createdAt.slice(0, 10)}${m.createdAt}`,
       date: m.date || m.createdAt.slice(0, 10),
@@ -1397,7 +1302,7 @@ function activityView() {
   rows.sort((a, b) => b.key.localeCompare(a.key));
 
   return `
-    ${pageHead('Activity & History', 'All transactions & budget moves', monthPicker())}
+    ${pageHead('Activity', '', monthPicker() + logExpense())}
     <div class="activity-tools">
       <input type="search" data-control="search" value="${esc(app.search)}" placeholder="Search by description, bucket, or type…" aria-label="Search activity">
       <select data-control="filter" aria-label="Activity type">
@@ -1409,13 +1314,13 @@ function activityView() {
           ['budget', 'Bucket moves & funding']
         ].map(([v, l]) => `<option value="${v}" ${app.filter === v ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
-      ${button('+ Log expense', 'expense', '', 'primary')}
       ${button('+ Log income', 'income', '', 'ghost')}
+      ${button('Move money', 'move')}
     </div>
     <div class="panel activity-list">
       ${rows.map(r => `
         <button class="activity-row" type="button" data-action="${r.action}" data-id="${r.id}" data-kind="${r.kind}" data-search="${esc(`${r.label} ${r.detail}`.toLowerCase())}">
-          <span class="activity-icon" style="background:${esc(r.color)}18">${esc(r.icon)}</span>
+          ${bucketIcon(r)}
           <span class="activity-description">
             <strong>${esc(r.label)}</strong>
             <small>${shortDate(r.date)} · ${esc(r.detail)}</small>
@@ -1446,23 +1351,23 @@ function settingsView() {
   const s = app.data.settings;
   const bts = bucketTypes();
   return `
-    ${pageHead('Settings & Bucket Types', 'Customize bucket types, backups & app rules')}
+    ${pageHead('Settings', 'Manage bucket types, rules and backups.')}
     <div class="settings-grid">
       <section class="panel settings-card settings-card-wide">
         <div class="settings-card-head">
           <span class="settings-icon">⊞</span>
-          <div style="flex:1">
-            <h2>Bucket Types &amp; Configurable Rules (${bts.length})</h2>
-            <p>Each bucket type defines how its buckets are planned (₹ or %), whether leftovers roll over, default caps, due dates, and funding priority.</p>
+          <div class="settings-copy">
+            <h2>Bucket types (${bts.length})</h2>
+            <p>Set how each group is funded, when bills are due and what happens to unused money.</p>
           </div>
-          ${button('+ Add Bucket Type', 'open-bucket-type', '', 'primary small')}
+          ${button('+ Add bucket type', 'open-bucket-type', '', 'primary small')}
         </div>
         <div class="bt-settings-list">
           ${bts.map(bt => {
             const count = active().filter(c => catBucketTypeId(c) === bt.id).length;
             return `
               <div class="bt-settings-row">
-                <span class="env-icon" style="background:${esc(bt.color)}18">${esc(bt.icon)}</span>
+                ${bucketIcon(bt)}
                 <div class="bt-settings-main">
                   <strong>${esc(bt.name)} <span class="plan-count">${count} bucket${count === 1 ? '' : 's'}</span></strong>
                   <small>${esc(bt.description || '')}</small>
@@ -1534,7 +1439,7 @@ function settingsView() {
         </div>
       </details>
     </div>
-    <p class="fine settings-foot">Khaata is 100% local-first. Your financial data stays on this computer in <code>data/store.json</code>.</p>`;
+    <p class="fine settings-foot">Khaata saves locally in <code>data/store.json</code>. Cloud sync is optional.</p>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1548,7 +1453,7 @@ function openBucketType({ id, defaultKind } = {}) {
   const members = bt ? active().filter(c => catBucketTypeId(c) === bt.id) : [];
 
   modal(
-    bt ? `Configure "${bt.name}" Type` : 'Add Bucket Type',
+    bt ? `Configure "${bt.name}" Type` : 'Add bucket type',
     `<form data-form="bucket-type" data-id="${esc(bt?.id || '')}" novalidate>
       <div class="form-grid-icon-color">
         <label class="field">
@@ -1587,7 +1492,7 @@ function openBucketType({ id, defaultKind } = {}) {
         <span class="eyebrow">Configurable Rules for ${esc(bt?.name || 'this bucket type')}</span>
         <label class="check">
           <input name="defaultRollover" type="checkbox" ${(bt ? bt.defaultRollover : ['saving', 'investment'].includes(initialBehavior)) ? 'checked' : ''}>
-          <span><strong>Roll over unused cash to next month</strong> (if unchecked, resets each month)</span>
+          <span><strong>Roll over unused cash to next cycle</strong> (if unchecked, resets each month)</span>
         </label>
         <div class="form-grid">
           ${amountField('Default maximum cap (optional)', 'defaultCap', rupees(bt?.defaultCapPaise), false, 'No limit')}
@@ -1691,7 +1596,7 @@ function openQuickAddBucket(preferredTypeId) {
         <span class="eyebrow">Bucket Rules (pre-filled from Bucket Type)</span>
         <label class="check">
           <input name="rollover" type="checkbox" ${initialBt?.defaultRollover ? 'checked' : ''}>
-          <span>Keep leftover cash for next month</span>
+          <span>Keep leftover cash for next cycle</span>
         </label>
         ${priorityField()}
         ${amountField('Maximum bucket cap (optional)', 'cap', rupees(initialBt?.defaultCapPaise), false, 'No limit')}
@@ -1731,7 +1636,7 @@ const txTypeDescriptions = {
   withdraw: 'Money withdrawn from an investment or savings bucket back into your bank.'
 };
 
-function openTransaction({ id, categoryId, income = false, adjustmentId, withdraw = false } = {}) {
+function openTransaction({ id, categoryId, income = false, salary = false, adjustmentId, withdraw = false } = {}) {
   const t = id ? app.data.transactions.find(t => t.id === id) : null;
   if (t?.kind === 'adjustment') {
     openCorrection(t);
@@ -1749,50 +1654,51 @@ function openTransaction({ id, categoryId, income = false, adjustmentId, withdra
   const activeType = adjustment?.direction === 'in' ? 'income' : initial;
 
   const typeOptions = [
-    ['expense', 'Expense / Bill payment'],
-    ['income', 'Income / Salary'],
-    ['transfer', 'Investment / EMI / Savings transfer'],
-    ['refund', 'Refund received'],
-    ['withdraw', 'Withdrawal from goal']
-  ].filter(([v]) => !adjustment || txMapping[v].direction === adjustment.direction);
+    ['expense', 'Expense'],
+    ['income', 'Income'],
+    ['transfer', 'Transfer'],
+    ['refund', 'Refund'],
+    ['withdraw', 'Withdraw']
+  ].filter(([v]) => t?.startsCycle ? v === 'income' : !adjustment || txMapping[v].direction === adjustment.direction);
 
   modal(
-    t ? 'Edit transaction' : adjustment ? 'Identify balance difference' : 'Log bank transaction',
-    `<form class="tx-form" data-form="tx" data-id="${id || ''}" data-adjustment="${adjustmentId || ''}" data-budget-override="${Boolean(t && (t.budgetPeriod || t.date.slice(0, 7)) !== t.date.slice(0, 7))}" novalidate>
-      <div class="tx-type-pills" role="group" aria-label="Transaction type">
-        ${typeOptions.map(([v, l]) => `<button type="button" class="tx-pill ${v === activeType ? 'active' : ''}" data-action="tx-type" data-type="${v}">${l.split(' / ')[0]}</button>`).join('')}
+    t ? 'Edit transaction' : adjustment ? 'Identify balance difference' : 'Log transaction',
+    `<form class="tx-form" data-form="tx" data-id="${id || ''}" data-adjustment="${adjustmentId || ''}" data-budget-override="${Boolean(t && (t.periodPinned || (t.budgetPeriod || cycleKey(t.date)) !== cycleKey(t.date)))}" novalidate>
+      <div class="tx-type-pills" ${t?.startsCycle ? 'hidden' : ''} role="group" aria-label="Transaction type">
+        ${typeOptions.map(([v, l]) => `<button type="button" class="tx-pill ${v === activeType ? 'active' : ''}" data-action="tx-type" data-type="${v}">${l}</button>`).join('')}
       </div>
-      <p class="tx-helper" data-tx-helper>${esc(txTypeDescriptions[activeType] || '')}</p>
-      <div class="form-grid tx-top">
-        <label class="field">
-          <span>Transaction type</span>
-          <select name="txType">
-            ${typeOptions.map(([v, l]) => `<option value="${v}" ${v === activeType ? 'selected' : ''}>${l}</option>`).join('')}
-          </select>
-        </label>
-        ${amountField('Amount', 'amount', rupees(t?.amountPaise ?? adjustment?.amountPaise))}
-      </div>
+      <input type="hidden" name="txType" value="${activeType}">
+      ${app.data.settings.paydayCycles ? t?.startsCycle ? '<p class="hint">This salary sets the cycle start. You can edit the amount and description.</p>' : `
+        <label class="check highlight-check" data-salary hidden>
+          <input type="checkbox" name="salary" ${salary ? 'checked' : ''}>
+          <span>Salary received · Start a new cycle<small class="salary-preview" data-salary-preview></small></span>
+        </label>` : ''}
+      <div class="tx-top">${amountField('Amount', 'amount', rupees(t?.amountPaise ?? adjustment?.amountPaise))}</div>
+      <label class="field">
+        <span>Description</span>
+        <input name="description" value="${esc(t?.description || (salary ? 'Salary' : ''))}" maxlength="120" placeholder="e.g. Lunch, petrol, rent" required>
+      </label>
       <label class="field" data-field="category">
         <span data-category-label>Bucket</span>
         <select name="categoryId" data-selected="${esc(category?.id || '')}"></select>
       </label>
-      <label class="field">
-        <span>Description</span>
-        <input name="description" value="${esc(t?.description || '')}" maxlength="120" placeholder="e.g. BigBasket groceries, Nifty 50 SIP, October rent…" required>
-      </label>
-      <div class="form-grid">
+      <p class="tx-helper" data-tx-helper></p>
+      <details class="form-details tx-dates" ${t || adjustment || activeType !== 'expense' || category && type(category) === 'bill' ? 'open' : ''}>
+        <summary data-date-summary>Today · ${monthName(currentMonth())} budget</summary>
+        <div class="form-grid">
         <label class="field">
           <span>Date money moved</span>
-          <input name="date" type="date" value="${t?.date || today()}" min="${app.data.settings.openingDate || ''}" max="${today()}" required>
+          <input name="date" type="date" ${t?.startsCycle ? 'readonly' : ''} value="${t?.date || adjustment?.date || today()}" min="${app.data.settings.openingDate || ''}" max="${today()}" required>
         </label>
         <label class="field">
-          <span>Counts toward budget month</span>
-          <input name="budgetPeriod" type="month" value="${t?.budgetPeriod || t?.date.slice(0, 7) || currentMonth()}" required>
+          <span>Budget cycle (usual payday month)</span>
+          <input name="budgetPeriod" type="month" value="${t?.budgetPeriod || (t && cycleKey(t.date)) || currentMonth()}" required>
         </label>
-      </div>
+        </div>
+      </details>
       <label class="check highlight-check" data-field="settled" hidden>
-        <input name="settled" type="checkbox" ${t && (app.data.billOverrides || []).some(b => b.categoryId === t.categoryId && b.period === (t.budgetPeriod || t.date.slice(0, 7)) && b.settled) ? 'checked' : ''}>
-        Mark this month’s bill / EMI as fully paid (even if the amount differed from plan)
+        <input name="settled" type="checkbox" ${t && (app.data.billOverrides || []).some(b => b.categoryId === t.categoryId && b.period === (t.budgetPeriod || cycleKey(t.date)) && b.settled) ? 'checked' : ''}>
+        Mark this cycle’s bill / EMI as fully paid (even if the amount differed from plan)
       </label>
       <p class="hint" data-budget-warning hidden></p>
       <p class="hint bucket-warning" data-warning hidden></p>
@@ -1808,7 +1714,7 @@ function openTransaction({ id, categoryId, income = false, adjustmentId, withdra
         </div>` : ''}
       ${actions(adjustment ? 'Classify difference' : t ? 'Save changes' : 'Save transaction')}
     </form>`,
-    adjustment ? 'Categorize this difference without changing your bank balance a second time.' : 'Record real money entering or leaving your bank account.'
+    adjustment ? 'Categorize this difference without changing your bank balance a second time.' : ''
   );
   updateTransactionFields();
 }
@@ -1828,15 +1734,19 @@ function updateTransactionFields() {
 
   for (const pill of $$('.tx-pill', f)) {
     pill.classList.toggle('active', pill.dataset.type === k);
+    pill.setAttribute('aria-pressed', String(pill.dataset.type === k));
   }
   const helper = $('[data-tx-helper]', f);
-  if (helper) helper.textContent = txTypeDescriptions[k] || '';
+  if (helper) {
+    helper.hidden = k === 'expense';
+    helper.textContent = txTypeDescriptions[k] || '';
+  }
 
   const catLabel = $('[data-category-label]', f);
   if (catLabel) {
     catLabel.textContent = ['expense', 'refund'].includes(k)
-      ? 'Which bill or everyday bucket?'
-      : 'Which investment, savings, or loan bucket?';
+      ? 'Bucket'
+      : 'Investment, savings or loan bucket';
   }
 
   $('[data-field=category]', f).hidden = k === 'income';
@@ -1849,29 +1759,28 @@ function updateTransactionFields() {
     if (!groups.has(btName)) groups.set(btName, []);
     groups.get(btName).push(c);
   }
-  select.innerHTML = [...groups.entries()].map(([gName, items]) =>
+  select.innerHTML = '<option value="" disabled>Choose a bucket</option>' + [...groups.entries()].map(([gName, items]) =>
     `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.icon || '')} ${esc(c.name)}${c.archived ? ' (Paused; returns go to Unassigned)' : ` (${money(c.balancePaise)} in bucket)`}</option>`).join('')}</optgroup>`
   ).join('');
 
-  if (!allowed.some(c => c.id === selected)) {
-    const preferred = k === 'transfer'
-      ? allowed.find(c => type(c) === 'investment')
-      : k === 'withdraw'
-        ? allowed.find(c => type(c) === 'saving')
-        : allowed.find(c => c.id === 'misc');
-    if (preferred) select.value = preferred.id;
-  }
+  select.value = allowed.some(c => c.id === selected) ? selected : '';
+  if (select.dataset.selected !== select.value) f.elements.settled.checked = false;
   select.dataset.selected = select.value;
   const c = cat(select.value);
-  const bill = c && ['bill', 'loan'].includes(type(c)) && txMapping[k].direction === 'out';
+  const bill = c && ['bill', 'loan'].includes(type(c)) && k !== 'income' && txMapping[k].direction === 'out';
   $('[data-field=settled]', f).hidden = !bill;
+  if (bill) $('.tx-dates', f).open = true;
   updateTransactionWarning();
 }
 
 function syncTransactionPeriod(form, changedName) {
+  if (changedName === 'salary' && !form.dataset.id) {
+    if (form.elements.salary.checked && !form.elements.description.value) form.elements.description.value = 'Salary';
+    else if (!form.elements.salary.checked && form.elements.description.value === 'Salary') form.elements.description.value = '';
+  }
   if (changedName === 'budgetPeriod') form.dataset.budgetOverride = 'true';
   if (changedName === 'date' && form.dataset.budgetOverride !== 'true') {
-    form.elements.budgetPeriod.value = form.elements.date.value.slice(0, 7);
+    form.elements.budgetPeriod.value = cycleKey(form.elements.date.value);
   }
 }
 
@@ -1884,20 +1793,42 @@ function updateTransactionWarning() {
   const amount = paise(f.elements.amount.value || 0);
   let balance = c?.balancePaise || 0;
   const old = app.data.transactions.find(t => t.id === f.dataset.id);
-  if (old?.categoryId === c?.id) balance -= (old.direction === 'in' ? 1 : -1) * old.amountPaise;
+  if (old && c && old.categoryId === c.id) balance -= (old.direction === 'in' ? 1 : -1) * old.amountPaise;
   const gap = amount - balance;
   warning.hidden = !c || txMapping[k].direction === 'in' || k === 'income' || gap <= 0;
   warning.textContent = `Heads up: ${c?.name || 'This bucket'} only has ${money(balance)}, so it will be ${money(gap)} short. You can cover it afterwards using Move money.`;
 
+  const date = f.elements.date.value;
+  if (date && f.dataset.budgetOverride !== 'true' && (!old || date !== old.date || c?.id !== old.categoryId)) {
+    f.elements.budgetPeriod.value = paymentPeriodFor(date, txMapping[k].direction === 'out' ? c : null, app.data.settings);
+  }
+  const salary = f.elements.salary;
+  const starting = k === 'income' && salary?.checked;
+  if (salary) {
+    $('[data-salary]', f).hidden = k !== 'income';
+    const period = salaryPeriodFor(date, app.data.settings);
+    $('[data-salary-preview]', f).textContent = period
+      ? `Start on ${shortDate(date)}. Next expected pay on ${shortDate(cycleStart(shiftPeriod(period), app.data.settings))}. Other income keeps your current cycle.`
+      : 'Choose the day you received your salary.';
+  }
+  f.elements.budgetPeriod.closest('label').hidden = Boolean(starting || old?.startsCycle);
+  if (starting) $('.tx-dates', f).open = true;
+  const budget = f.elements.budgetPeriod.value;
+  const when = date === today() ? 'Today' : date ? shortDate(date) : 'Choose a date';
+  $('[data-date-summary]', f).textContent = starting ? when + ' · Salary date' : when + ' · ' + (budget ? monthName(budget) + ' budget' : 'Choose a month');
   const periodWarning = $('[data-budget-warning]', f);
   if (periodWarning) {
-    periodWarning.hidden = f.elements.budgetPeriod.value === f.elements.date.value.slice(0, 7);
-    periodWarning.textContent = 'Cash moves on the entered date; this entry counts toward a different budget month. Keep this for early or late bill payments.';
+    periodWarning.hidden = starting || f.elements.budgetPeriod.value === cycleKey(f.elements.date.value);
+    periodWarning.textContent = 'Cash moves on the entered date; this entry counts toward a different budget cycle. Keep this for early or late bill payments.';
   }
   const match = $('[data-correction-match]', f);
   const correction = !f.dataset.id && !f.dataset.adjustment && app.data.transactions.find(t => t.kind === 'adjustment' && t.amountPaise === amount && t.direction === txMapping[k].direction);
-  match.hidden = !correction;
-  if (correction) {
+  const credit = starting && !old && !f.dataset.adjustment && app.data.transactions.find(t =>
+    t.kind === 'income' && t.date === date && t.amountPaise === amount && !t.startsCycle);
+  match.hidden = !correction && !credit;
+  if (credit) {
+    match.innerHTML = `This income may already be recorded. ${button('Review existing income', 'edit-salary', `data-id="${esc(credit.id)}"`, 'small ghost')}`;
+  } else if (correction) {
     match.innerHTML = `This exact amount matches an unidentified balance correction. ${button('Use that correction instead', 'classify', `data-id="${correction.id}"`, 'small ghost')}`;
   }
 }
@@ -1918,7 +1849,7 @@ function openFunding() {
   const d = app.data.derived;
   const p = d.fundingPreview;
   if (historical()) {
-    toast('Choose this month or next month to fund.', true);
+    toast('Choose this cycle or next cycle to fund.', true);
     return;
   }
   if (app.data.settings.planConfirmed === false) {
@@ -1933,13 +1864,13 @@ function openFunding() {
     d.allocation ? `Top up ${monthName(app.period)}` : `Fund ${monthName(app.period)} budget`,
     `<form data-form="fund" novalidate>
       <label class="field">
-        <span>Which month are you funding?</span>
+        <span>Which cycle are you funding?</span>
         <select data-control="fund-month">${monthOptions(app.period, true)}</select>
       </label>
       <div class="fund-summary">
         <div>
           <span>Unassigned cash in bank</span>
-          <small>Available to pour into buckets</small>
+          <small>Available to assign</small>
         </div>
         <strong>${money(d.unallocatedPaise)}</strong>
       </div>
@@ -1960,13 +1891,13 @@ function openFunding() {
         }).join('')}
       </div>
       <p class="fine">Funding divides your existing bank balance into buckets. Your total bank balance stays ${money(d.bankBalancePaise)}.</p>
-      ${actions(d.allocation ? 'Top up buckets' : p.shortfallPaise ? 'Fund essentials with what I have' : `Fund ${monthName(app.period).split(' ')[0]} buckets`)}
+      ${actions(d.allocation ? 'Top up buckets' : p.shortfallPaise ? 'Fund essentials with what I have' : `Fund ${monthName(app.period)} buckets`)}
     </form>`,
-    'Pour your unassigned bank cash into your monthly buckets.'
+    'Review how your unassigned money will be divided.'
   );
 }
 
-function openMove(toId) {
+function openMove(toId, fromId, amount) {
   const d = app.data.derived;
   const positives = active().filter(c => c.balancePaise > 0);
   const sources = [
@@ -1979,11 +1910,11 @@ function openMove(toId) {
     return;
   }
   const target = cat(toId);
-  const from = sources.find(c => c.id !== toId);
-  const to = toId || (d.unallocatedPaise < 0 ? '' : active().find(c => c.balancePaise < 0 && c.id !== from?.id)?.id || active().find(c => c.id !== from?.id)?.id || '');
+  const from = sources.find(c => c.id === fromId) || sources.find(c => c.id !== toId);
+  const to = toId || (fromId ? '' : d.unallocatedPaise < 0 ? '' : active().find(c => c.balancePaise < 0 && c.id !== from?.id)?.id || active().find(c => c.id !== from?.id)?.id || '');
 
   modal(
-    'Move money between buckets',
+    fromId && !toId ? 'Where should this cash go?' : 'Move money between buckets',
     `<form data-form="move" novalidate>
       <div class="form-grid">
         <label class="field">
@@ -2000,7 +1931,7 @@ function openMove(toId) {
           </select>
         </label>
       </div>
-      ${amountField('Amount to move', 'amount', target?.balancePaise < 0 ? rupees(Math.min(from?.balancePaise || 0, -target.balancePaise)) : '')}
+      ${amountField('Amount to move', 'amount', amount ? rupees(amount) : target?.balancePaise < 0 ? rupees(Math.min(from?.balancePaise || 0, -target.balancePaise)) : '')}
       <p class="hint bucket-warning" data-move-warning hidden></p>
       <label class="field">
         <span>Note <em>optional</em></span>
@@ -2008,7 +1939,7 @@ function openMove(toId) {
       </label>
       ${actions('Move money')}
     </form>`,
-    'Relabels money between buckets inside Khaata. Your real bank balance does not change.'
+    fromId && !toId ? 'Choose a destination or cancel to keep this cash in ' + from.name + '. Your bank balance stays the same.' : 'Relabels money between buckets inside Khaata. Your real bank balance does not change.'
   );
   updateMoveWarning();
 }
@@ -2033,7 +1964,7 @@ function openBucket(id) {
   const row = app.data.derived.allocation?.items.find(i => i.categoryId === id && i.reason === 'target');
   const t = type(c);
   const bucketTxs = app.data.transactions
-    .filter(tx => tx.categoryId === id && (tx.budgetPeriod || tx.date.slice(0, 7)) === app.period)
+    .filter(tx => tx.categoryId === id && (tx.budgetPeriod || cycleKey(tx.date)) === app.period)
     .slice(0, 5);
 
   const invNet = inv ? (inv.netInvestedPaise ?? Math.max(0, (inv.openingCostPaise || 0) + (inv.putInPaise || 0) - (inv.tookOutPaise || 0))) : 0;
@@ -2067,7 +1998,7 @@ function openBucket(id) {
      <dl class="kv">
        <div><dt>Bucket type</dt><dd>${esc(bt.icon)} ${esc(bt.name)}</dd></div>
        ${t === 'investment' ? `
-         <div><dt>Cash in bucket (waiting for SIP)</dt><dd>${money(c.balancePaise)}</dd></div>
+         <div><dt>Cash awaiting transfer</dt><dd>${money(c.balancePaise)}</dd></div>
          <div><dt>Total invested (principal put in)</dt><dd>${money(invNet)}</dd></div>
          ${inv?.worthPaise != null ? `<div><dt>Market gain / loss</dt><dd class="${inv.gainPaise > 0 ? 'positive' : inv.gainPaise < 0 ? 'negative' : ''}">${inv.gainPaise == null ? '—' : `${inv.gainPaise >= 0 ? '+' : ''}${money(inv.gainPaise)}`}</dd></div>` : ''}
        ` : ''}
@@ -2075,9 +2006,9 @@ function openBucket(id) {
          <div><dt>Saved inside tracked bank account</dt><dd>${money(c.balancePaise)}</dd></div>
          <div><dt>Saved outside this bank</dt><dd>${money(c.externalSavedPaise ?? c.openingSavedPaise ?? 0)}</dd></div>
        ` : ''}
-       <div><dt>Monthly rule</dt><dd>${c.rollover ? 'Unused money rolls over to next month' : 'Resets every month'}</dd></div>
+       <div><dt>Monthly rule</dt><dd>${c.rollover ? 'Unused money rolls over to next cycle' : 'Resets every month'}</dd></div>
        ${c.capPaise != null ? `<div><dt>Maximum balance cap</dt><dd>${money(c.capPaise)}</dd></div>` : ''}
-       ${row?.carryPaise ? `<div><dt>Carried from last month</dt><dd>${money(row.carryPaise)}</dd></div>` : ''}
+       ${row?.carryPaise ? `<div><dt>Carried from last cycle</dt><dd>${money(row.carryPaise)}</dd></div>` : ''}
      </dl>
      ${t === 'saving' ? `
        <form class="bill-status-form" data-form="saving-opening" data-id="${id}" novalidate>
@@ -2091,7 +2022,7 @@ function openBucket(id) {
          <h3>Bill status for ${monthName(app.period)}</h3>
          <div class="form-grid">
            <label class="field">
-             <span>Bill month</span>
+             <span>Bill cycle (starting month)</span>
              <input name="period" type="month" value="${app.period}" required>
            </label>
            ${amountField('Actual bill / EMI amount', 'amount', rupees(commitment.targetPaise))}
@@ -2184,21 +2115,21 @@ function help() {
       <div class="help-step">
         <span>2</span>
         <div>
-          <strong>Fund the month on payday (Fund month)</strong>
-          <p>Log your salary as Income, then click <strong>Fund month</strong>. Khaata pours your unassigned bank cash into your buckets—covering bills and high-priority bucket types first if cash is tight.</p>
+          <strong>Fund the month on payday (Fund cycle)</strong>
+          <p>Choose <strong>Income → Salary received</strong> on the date you get paid, then review <strong>Fund cycle</strong>. Khaata pours your unassigned bank cash into your buckets—covering bills and high-priority bucket types first if cash is tight.</p>
         </div>
       </div>
       <div class="help-step">
         <span>3</span>
         <div>
-          <strong>Spend &amp; adjust (This Month)</strong>
+          <strong>Spend &amp; adjust (Overview)</strong>
           <p>Log expenses as money leaves your bank. If a bucket runs low, use <strong>Move money</strong> to shift budget from another bucket without changing your bank balance.</p>
         </div>
       </div>
     </div>
     <details>
       <summary>Bucket types &amp; configurable rules</summary>
-      <p>Every bucket type has configurable rules: how it is planned (Fixed ₹ vs Flexible %), whether unused cash rolls over to next month, default maximum cap, default due day, funding priority, and whether it can receive surplus money.</p>
+      <p>Every bucket type has configurable rules: how it is planned (Fixed ₹ vs Flexible %), whether unused cash rolls over to next cycle, default maximum cap, default due day, funding priority, and whether it can receive surplus money.</p>
     </details>
     <details>
       <summary>Multiple investment buckets</summary>
@@ -2233,7 +2164,7 @@ async function selectMonth(period) {
   if (app.dirty && !confirm('Discard unsaved plan changes?')) return;
   app.dirty = false;
   app.period = period;
-  sessionStorage.setItem('khaata-month', period);
+
   await refresh();
 }
 
@@ -2246,12 +2177,21 @@ async function handleAction(el) {
     case 'close':
       close();
       break;
+    case 'review-bills':
+      $('.all-buckets').open = false;
+      $('#bills-heading').focus();
+      break;
+    case 'explain-guide':
+      explainGuide();
+      break;
     case 'this-month':
       await selectMonth(currentMonth());
       break;
     case 'filter-type':
+      app.showCommitments = true;
       app.typeFilter = id || 'all';
-      render();
+      $('.obligations').outerHTML = commitmentsView();
+      $('.obligations [aria-pressed=true]')?.focus({ preventScroll: true });
       break;
     case 'open-bucket-type':
       openBucketType({ id, defaultKind: el.dataset.kind });
@@ -2275,26 +2215,53 @@ async function handleAction(el) {
     case 'withdraw':
       openTransaction({ categoryId: id, withdraw: true });
       break;
+    case 'salary':
+      openTransaction({income:true, salary:true});
+      break;
     case 'income':
       openTransaction({ income: true });
       break;
     case 'tx-type': {
       const f = $('[data-form=tx]');
       if (f && f.elements.txType) {
+        if (f.elements.salary?.checked && el.dataset.type !== 'income') {
+          f.elements.salary.checked = false;
+          syncTransactionPeriod(f, 'salary');
+        }
         f.elements.txType.value = el.dataset.type;
         updateTransactionFields();
       }
       break;
     }
+    case 'edit-salary':
+      openTransaction({id, salary:true});
+      break;
     case 'edit':
       openTransaction({ id });
       break;
     case 'classify':
-      openTransaction({ adjustmentId: id });
+      openTransaction({ adjustmentId: id, salary: Boolean($('[name=salary]')?.checked) });
       break;
     case 'fund':
       openFunding();
       break;
+    case 'ready-transfer': {
+      const dest = cat(app.data.settings.overflow.categoryId);
+      openTransaction({categoryId:dest.id});
+      const f = $('[data-form=tx]');
+      f.elements.amount.value = rupees(dest.balancePaise);
+      f.elements.description.value = dest.name;
+      updateTransactionWarning();
+      break;
+    }
+    case 'ready-move':
+      openMove(undefined, app.data.settings.overflow.categoryId);
+      break;
+    case 'move-excess': {
+      const reserve = cat(app.data.settings.surplusCategoryId);
+      openMove(app.data.settings.overflow.categoryId,reserve.id,reserve.balancePaise-reserve.capPaise);
+      break;
+    }
     case 'move':
       openMove(el.dataset.to);
       break;
@@ -2425,7 +2392,7 @@ async function handleAction(el) {
       break;
     }
     case 'undo':
-      if (confirm('Undo this month’s funding?')) {
+      if (confirm('Undo this cycle’s funding?')) {
         await change(`/api/allocations/${id}/undo`, {});
         close();
         render();
@@ -2444,7 +2411,7 @@ async function handleAction(el) {
       if (confirm('Erase all data? Download a backup first.')) {
         await change('/api/reset', {});
         app.period = currentMonth();
-        sessionStorage.setItem('khaata-month', app.period);
+
         app.dirty = false;
         close();
         render();
@@ -2459,6 +2426,10 @@ async function handleAction(el) {
       break;
   }
 }
+
+document.addEventListener('toggle', event => {
+  if (event.target.matches('.all-buckets') && event.target.isConnected) app.showCommitments = event.target.open;
+}, true);
 
 document.addEventListener('click', async event => {
   const el = event.target.closest('[data-action]');
@@ -2492,12 +2463,12 @@ document.addEventListener('submit', async event => {
       if (paise(data.get('income')) <= 0) throw new Error('Enter your expected monthly salary.');
       await change('/api/setup', {
         mode: 'fresh',
+        paydayCycles: true,
         monthlyIncomePaise: paise(data.get('income')),
         openingBalancePaise: paise(data.get('balance')),
         openingDate: data.get('openingDate')
       });
       app.period = currentMonth();
-      sessionStorage.setItem('khaata-month', app.period);
       app.view = 'plan';
       location.hash = 'plan';
       render();
@@ -2510,10 +2481,8 @@ document.addEventListener('submit', async event => {
       toast('Plan saved.');
     } else if (form === 'bucket-type') {
       if (app.view === 'plan' && app.dirty && $('#plan-form')) {
-        try {
-          await change('/api/plan', collectPlan(), 'PUT');
-          app.dirty = false;
-        } catch {}
+        await change('/api/plan', collectPlan(), 'PUT');
+        app.dirty = false;
       }
       const behavior = data.get('behavior');
       const initialBucketName = String(data.get('initialBucketName') || '').trim();
@@ -2602,6 +2571,10 @@ document.addEventListener('submit', async event => {
       toast(`Added "${name}" to ${bt?.name || 'your plan'}.`);
     } else if (form === 'tx') {
       const mapping = txMapping[data.get('txType')];
+      if (mapping.kind !== 'income' && !data.get('categoryId')) {
+        f.elements.categoryId.focus();
+        throw new Error('Choose a bucket for this transaction.');
+      }
       const c = cat(data.get('categoryId'));
       const body = {
         ...mapping,
@@ -2609,6 +2582,8 @@ document.addEventListener('submit', async event => {
         description: data.get('description'),
         date: data.get('date'),
         budgetPeriod: data.get('budgetPeriod'),
+        periodPinned: f.dataset.budgetOverride === 'true',
+        salaryPeriod: mapping.kind === 'income' && data.get('salary') ? salaryPeriodFor(data.get('date'), app.data.settings) : undefined,
         categoryId: mapping.kind === 'income' ? null : data.get('categoryId'),
         notes: data.get('notes'),
         adjustmentId: f.dataset.adjustment || undefined
@@ -2616,14 +2591,19 @@ document.addEventListener('submit', async event => {
       if (c && ['bill', 'loan'].includes(type(c)) && mapping.direction === 'out') {
         body.settleBill = data.get('settled') === 'on';
       }
+      if (body.salaryPeriod && Date.parse(cycleStart(body.salaryPeriod, app.data.settings)) - Date.parse(body.date) > 14 * 86400000 &&
+          !confirm('This is more than two weeks early. Start another salary cycle on ' + shortDate(body.date) + '?')) return;
       await change(f.dataset.id ? `/api/transactions/${f.dataset.id}` : '/api/transactions', body, f.dataset.id ? 'PUT' : 'POST');
       close();
       render();
-      toast('Transaction saved.');
-      if (!f.dataset.id && !f.dataset.adjustment && mapping.kind === 'income' && body.budgetPeriod >= currentMonth() && app.data.derived.periods.includes(body.budgetPeriod) && body.budgetPeriod !== app.period) {
+      toast(body.salaryPeriod ? 'Salary saved. Cycle started.' : 'Transaction saved.');
+      if (!f.dataset.id && data.get('txType') === 'withdraw' && c && !c.archived && app.period === currentMonth() && cat(c.id)?.balancePaise > 0) {
+        openMove(undefined,c.id,Math.min(body.amountPaise,cat(c.id).balancePaise));
+      }
+      if (!body.salaryPeriod && !f.dataset.id && !f.dataset.adjustment && mapping.kind === 'income' && body.budgetPeriod >= currentMonth() && app.data.derived.periods.includes(body.budgetPeriod) && body.budgetPeriod !== app.period) {
         await selectMonth(body.budgetPeriod);
       }
-      if (!f.dataset.id && mapping.kind === 'income' && (!app.data.derived.allocation || app.data.derived.allocation.remainingPaise > 0)) {
+      if ((body.salaryPeriod || !f.dataset.id) && mapping.kind === 'income' && (!app.data.derived.allocation || app.data.derived.allocation.remainingPaise > 0)) {
         openFunding();
       }
     } else if (form === 'fund') {
@@ -2687,6 +2667,7 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('input', event => {
   if (event.target.closest('#plan-form')) {
+    syncOverflow(event.target.closest('#plan-form'),event.target);
     const row = event.target.closest('.plan-line');
     if (row && (event.target.classList.contains('percent-slider') || event.target.name === 'percent')) {
       rebalancePercentages(row, event.target);
@@ -2823,7 +2804,7 @@ window.addEventListener('hashchange', () => {
     return;
   }
   app.dirty = false;
-  app.view = ['dashboard', 'plan', 'transactions', 'settings'].includes(next) ? next : 'dashboard';
+  app.view = Object.hasOwn(views, next) ? next : 'dashboard';
   render();
 });
 
@@ -2832,6 +2813,11 @@ setInterval(async () => {
   const period = app.period;
   try {
     const response = await api('/api/state');
+    if (app.modal || app.busy || app.dirty || app.period !== period) return;
+    if (app.data.derived.currentPeriod === period && response.state.derived.currentPeriod !== period) {
+      await selectMonth(response.state.derived.currentPeriod);
+      return;
+    }
     if (app.period === period && JSON.stringify(response.state) !== JSON.stringify(app.data)) {
       app.data = response.state;
       render();
@@ -2840,7 +2826,7 @@ setInterval(async () => {
 }, 30000);
 
 async function init() {
-  app.period = /^\d{4}-(0[1-9]|1[0-2])$/.test(app.period) ? app.period : currentMonth();
+  // Let the server choose the current salary cycle on first load.
   try {
     await refresh();
   } catch (error) {

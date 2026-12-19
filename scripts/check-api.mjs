@@ -1,4 +1,4 @@
-import {scheduledAmount, peakFixedPlan} from '../public/schedule.js';
+import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 // Runs against a disposable ledger; never opens data/store.json.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -96,19 +96,31 @@ try {
  // Execute all view functions without a browser. This catches template/runtime
  // errors; visual layout and native input behavior still need browser QA.
  const nodes=Object.fromEntries(['#app','#modal-root','#toast-root'].map(id=>[id,{innerHTML:'',append(){}}]));
- const context=vm.createContext({scheduledAmount,peakFixedPlan,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
+ const context=vm.createContext({paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
   location:{origin:base,hash:'#dashboard'},sessionStorage:{getItem:()=>null,setItem(){}},
   window:{addEventListener(){},scrollTo(){}},document:{querySelector:s=>nodes[s]||null,querySelectorAll:()=>[],addEventListener(){},body:{classList:{add(){},remove(){}}},visibilityState:'hidden',activeElement:null},
   setInterval(){},setTimeout(){},fetch:(url,options)=>fetch(`${base}${url}`,options)});
  vm.runInContext((await fs.readFile(new URL('../public/app.js',import.meta.url),'utf8')).replace(/^import[^\n]*\n/, ''),context);
  for(let n=0;n<100&&!vm.runInContext('Boolean(app.data)',context);n++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.ok(vm.runInContext('Boolean(app.data)',context));
- for(const view of ['dashboard','plan','transactions','settings']){
+ for(const view of ['dashboard','plan','transactions','wealth','settings']){
   vm.runInContext(`app.view=${JSON.stringify(view)};render()`,context);assert.ok(nodes['#app'].innerHTML.includes('Khaata'));
  }
  vm.runInContext("openTransaction();openFunding();openReconcile();openWorth('invest');openBucketType();openQuickAddBucket('investment');help()",context);
  assert.ok(nodes['#modal-root'].innerHTML.includes('How Khaata works'));
- console.log('API checks passed: setup, funding, partial bills, schedules, savings transfers, paused redemptions, dated valuations, backup validation, shared module delivery, and view rendering.');
+ const fresh=await ok('/api/setup',{monthlyIncomePaise:10000000,openingBalancePaise:0,paydayCycles:true});
+ const salaryPeriod=salaryPeriodFor(today,fresh.state.settings);
+ const receipt={date:today,kind:'income',direction:'in',amountPaise:10000000,description:'Salary',salaryPeriod};
+ const paid=await ok('/api/transactions',receipt);
+ assert.equal(paid.state.derived.period,salaryPeriod);
+ assert.equal(paid.state.settings.salaryStarts[salaryPeriod],today);
+ assert.equal((await request('/api/transactions',receipt)).status,409);
+ const backup=await (await fetch(base+'/api/export')).json();
+ assert.equal(backup.transactions.length,1);
+ assert.equal((await ok('/api/restore',backup,'POST',salaryPeriod)).state.settings.salaryStarts[salaryPeriod],today);
+ backup.transactions.push({...backup.transactions[0],id:'duplicate-salary'});
+ assert.equal((await request('/api/restore',backup)).status,400);
+ console.log('API checks passed: salary receipts, duplicate rejection, restore, setup, funding, partial bills, schedules, savings transfers, paused redemptions, dated valuations, backup validation, shared module delivery, and view rendering.');
 } finally {
  await new Promise(resolve=>server.close(resolve));await fs.rm(directory,{recursive:true,force:true});
 }
