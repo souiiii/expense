@@ -99,7 +99,8 @@ const icons = {
   flat: '<path d="m3 10 9-8 9 8v11h-7v-7h-4v7H3z"/>',
   shield: '<path d="m12 3 8 3v6q0 6-8 9-8-3-8-9V6zM9 12l2 2 4-4"/>',
   in: '<path d="M5 19 19 5M5 6v13h13"/>',
-  trend: '<path d="m2 17 7-7 4 4 8-9M14 5h7v7"/>'
+  trend: '<path d="m2 17 7-7 4 4 8-9M14 5h7v7"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'
 };
 const icon = (key, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
@@ -216,8 +217,31 @@ const monthOptions = (selected, fundingOnly = false) =>
     .map(p => `<option value="${p}" ${p === selected ? 'selected' : ''}>${monthName(p)}</option>`)
     .join('');
 
-// Only the signed Android package exposes this encrypted store.
+// Only the signed Android package exposes these encrypted native bridges.
 const mobileStore = window.KhaataExpenses;
+const mobileAlerts = window.KhaataAlerts;
+const alertsState = () => app.data?.derived?.alerts || {
+  pending: [],
+  reviewed: [],
+  pendingCount: 0,
+  pendingTotalOutPaise: 0,
+  pendingTotalInPaise: 0
+};
+function mobileAlertStatus() {
+  if (!mobileAlerts) return null;
+  try { return JSON.parse(mobileAlerts.status()); } catch { return null; }
+}
+function syncMobileAlertToken(token) {
+  if (!mobileAlerts || !token) return;
+  try { mobileAlerts.syncToken(token); } catch {}
+}
+if (typeof window !== 'undefined') {
+  window.__khaataAlertsUpdated = () => {
+    lastActivity = Date.now();
+    if (app.view === 'settings' && !app.modal && !app.dirty) render();
+    void checkLedger();
+  };
+}
 let offlineView = false, queueVersion = mobileStore?.pending() || '', refreshNeeded = false, cacheFailed = false;
 function waitingExpenses() {
   const raw = mobileStore.pending();
@@ -290,7 +314,7 @@ function saveExpense(body,c) {
 }
 
 function deviceGate(action) {
-  if (typeof navigator === 'undefined' || !/^KhaataAndroid\/1\.[12]$/.test(navigator.userAgent)) return false;
+  if (typeof navigator === 'undefined' || !/^KhaataAndroid\/1\.\d+$/.test(navigator.userAgent)) return false;
   location.href = '/__device/' + action;
   return true;
 }
@@ -328,6 +352,9 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
   if (data.state && (!data.state.derived?.safety || !data.state.derived?.fundingPreview || !data.state.derived?.investmentTotals)) {
     throw new Error('Khaata’s server is running an older version. Restart it with npm start, then reload this page.');
   }
+  if (mobileAlerts && data.state?.settings?.ingestToken) {
+    syncMobileAlertToken(data.state.settings.ingestToken);
+  }
   if (mobileStore && data.state) {
     offlineView=false;
     if (path==='/api/state') refreshNeeded = beforeSync !== mobileStore.pending();
@@ -358,12 +385,37 @@ async function change(path, body, method = 'POST') {
   return response;
 }
 
-function toast(message, error = false) {
+function toast(message, errorOrOpts = false) {
+  const opts = typeof errorOrOpts === 'object' && errorOrOpts ? errorOrOpts : { error: Boolean(errorOrOpts) };
   const node = document.createElement('div');
-  node.className = `toast ${error ? 'error' : 'ok'}`;
-  node.textContent = message;
+  node.className = `toast ${opts.error ? 'error' : 'ok'}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  node.append(text);
+  if (opts.actionLabel && typeof opts.onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = opts.actionLabel;
+    btn.onclick = async () => {
+      if (btn.disabled || app.busy) return;
+      btn.disabled = true;
+      app.busy = true;
+      btn.textContent = 'Undoing…';
+      try {
+        await opts.onAction();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        app.busy = false;
+        node.remove();
+      }
+    };
+    node.append(btn);
+  }
   $('#toast-root').append(node);
-  setTimeout(() => node.remove(), error ? 6500 : 3500);
+  const ttl = opts.duration ?? (opts.actionLabel ? 8500 : opts.error ? 6500 : 3500);
+  setTimeout(() => node.remove(), ttl);
 }
 
 let previousFocus;
@@ -513,6 +565,13 @@ function render() {
     for (const item of $$('.nav-item', existingShell)) {
       item.setAttribute('aria-current', item.dataset.view === app.view ? 'page' : 'false');
     }
+    const alertBtn = $('.icon-pill[data-action="open-alerts"]', existingShell);
+    if (alertBtn) {
+      const pendingCount = alertsState().pendingCount;
+      alertBtn.classList.toggle('has-pending', pendingCount > 0);
+      alertBtn.innerHTML = icon('bell', 18) + (pendingCount ? `<span class="alert-badge">${pendingCount > 99 ? '99+' : pendingCount}</span>` : '');
+      alertBtn.title = pendingCount ? `${pendingCount} pending bank alert${pendingCount === 1 ? '' : 's'}` : 'Bank alerts';
+    }
     const settingsBtn = $('.icon-pill[data-view="settings"]', existingShell);
     if (settingsBtn) {
       settingsBtn.classList.toggle('active', app.view === 'settings');
@@ -535,6 +594,7 @@ function render() {
             </button>
             <nav class="nav-dock" aria-label="Main navigation">${mainNav}</nav>
             <div class="topbar-actions">
+              <button type="button" class="icon-pill alert-pill ${alertsState().pendingCount ? 'has-pending' : ''}" data-action="open-alerts" aria-label="Bank alerts" title="${alertsState().pendingCount ? `${alertsState().pendingCount} pending bank alert${alertsState().pendingCount === 1 ? '' : 's'}` : 'Bank alerts'}">${icon('bell', 18)}${alertsState().pendingCount ? `<span class="alert-badge">${alertsState().pendingCount > 99 ? '99+' : alertsState().pendingCount}</span>` : ''}</button>
               <button type="button" class="icon-pill ${app.view === 'settings' ? 'active' : ''}" data-action="nav" data-view="settings" aria-label="Settings" aria-current="${app.view === 'settings' ? 'page' : 'false'}" title="Settings">${icon('settings', 18)}</button>
               <button type="button" class="icon-pill" data-action="help" aria-label="Help & guide" title="Help & guide">${icon('help', 18)}</button>
               <span class="topbar-cta-slot" data-mode="${app.view === 'plan' ? 'plan' : 'default'}">${topbarCta()}</span>
@@ -596,6 +656,19 @@ function notice() {
   if (historical()) return banner(`Balances as of the end of ${monthName(app.period)}.`, 'this-month', 'Back to this cycle', 'quiet');
   const preview = app.period > currentMonth();
   const notes = [];
+  const pendingAlerts = alertsState();
+  if (pendingAlerts.pendingCount > 0) {
+    const parts = [];
+    if (pendingAlerts.pendingTotalOutPaise > 0) parts.push(`${money(pendingAlerts.pendingTotalOutPaise)} debit`);
+    if (pendingAlerts.pendingTotalInPaise > 0) parts.push(`${money(pendingAlerts.pendingTotalInPaise)} credit`);
+    const summary = parts.length ? ` (${parts.join(' · ')})` : '';
+    notes.push(banner(
+      `${pendingAlerts.pendingCount} bank alert${pendingAlerts.pendingCount === 1 ? '' : 's'} waiting for confirmation${summary}.`,
+      'open-alerts',
+      'Review alerts',
+      'warn'
+    ));
+  }
   if (!preview && s.awaitingSalary) notes.push(banner('Waiting for salary. This cycle stays open until you record your pay.', 'salary', 'Salary received'));
   if (preview) notes.push(banner(`Planning ahead for ${month}. Reservations stay separate from this cycle’s spending.`, 'this-month', 'Back to this cycle', 'quiet'));
   if (s.uncoveredPaise > 0) notes.push(banner(`Cover ${money(s.uncoveredPaise)} of overspending to balance your buckets.`, 'move', 'Move money', 'danger'));
@@ -1628,6 +1701,7 @@ function activityView() {
         </select>
         ${button('+ Log income', 'income', '', 'ghost')}
         ${button('Move money', 'move')}
+        ${(alertsState().pendingCount || alertsState().reviewed.length) ? button(`Bank alerts${alertsState().pendingCount ? ` (${alertsState().pendingCount})` : ''}`, 'open-alerts', '', alertsState().pendingCount ? 'primary' : 'ghost') : ''}
       </div>
       <div class="panel activity-list">
         ${rows.map(r => `
@@ -1726,18 +1800,73 @@ function settingsView() {
           ${button('Read how Khaata works', 'help')}
         </section>
 
-        <details class="panel settings-card settings-accordion settings-webhook">
+        <details class="panel settings-card settings-accordion settings-webhook" ${mobileAlerts ? 'open' : ''}>
           <summary>
-            <span class="settings-icon">${icon('up', 20)}</span>
+            <span class="settings-icon">${icon('bell', 20)}</span>
             <span>
               <strong>Automatic bank / UPI alerts</strong>
-              <small>Optional webhook for SMS or notification forwarders.</small>
+              <small>Incoming CBI alerts wait in Pending until you confirm them.</small>
             </span>
           </summary>
           <div class="settings-card-body">
-            <label class="field"><span>POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
-            <label class="field"><span>Ingest token (x-ingest-token)</span><input readonly value="${esc(s.ingestToken)}"></label>
-            ${button('Generate new token', 'token')}
+            ${(() => {
+              const a = alertsState();
+              const ms = mobileAlertStatus();
+              const androidPanel = ms
+                ? `<div class="alert-android-box">
+                    <div class="between">
+                      <strong>Android CBI SMS capture</strong>
+                      <span class="alert-status-pill ${ms.enabled && ms.permissionGranted ? 'is-on' : 'is-off'}">${ms.enabled && ms.permissionGranted ? `Active · CBI${ms.accountTail ? ' ••' + esc(ms.accountTail) : ''}` : ms.enabled ? 'Permission needed' : 'Paused'}</span>
+                    </div>
+                    <p class="fine">Reads only Central Bank of India debit/credit SMS on this phone. Ignores SBI, OTPs, PINs, failed alerts and upcoming mandate reminders. Nothing touches your balance until you confirm it.</p>
+                    <form data-form="alerts-android-config" class="alert-android-form" novalidate>
+                      <label class="field">
+                        <span>CBI account last 4 digits (recommended)</span>
+                        <input name="accountTail" maxlength="4" inputmode="numeric" pattern="[0-9]{0,4}" placeholder="e.g. 1694" value="${esc(ms.accountTail ?? '1694')}">
+                      </label>
+                      <div class="settings-buttons">
+                        <button class="btn ${ms.enabled ? 'ghost' : 'primary'} small" type="submit" data-mode="${ms.enabled ? 'save' : 'enable'}">${ms.enabled ? 'Save account filter' : 'Enable CBI SMS capture'}</button>
+                        ${ms.enabled ? button('Pause capture', 'alerts-android-pause', '', 'small ghost') : ''}
+                        ${!ms.permissionGranted ? button('Grant SMS permission', 'alerts-android-permission', '', 'small primary') : ''}
+                        ${!ms.permissionGranted ? button('Open Android App Info', 'alerts-android-settings', '', 'small ghost') : ''}
+                        ${ms.queuedCount ? button(`Retry ${ms.queuedCount} queued`, 'alerts-android-retry', '', 'small ghost') : ''}
+                      </div>
+                    </form>
+                    ${!ms.permissionGranted ? '<p class="fine">On Android 13+, tap <strong>Open Android App Info</strong> → <strong>⋮</strong> (top right) → <strong>Allow restricted settings</strong>, then return and tap <strong>Grant SMS permission</strong>.</p>' : ''}
+                    ${ms.lastError ? `<p class="hint bucket-warning">${esc(ms.lastError)}</p>` : ''}
+                    <p class="fine">Phone queue: ${ms.queuedCount || 0} waiting${ms.lastSyncedAt ? ` · Last synced ${new Date(ms.lastSyncedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}</p>
+                  </div>`
+                : `<p class="fine">Install the Khaata Android app to capture Central Bank of India SMS automatically into your Pending queue, or send alerts to the endpoint below.</p>`;
+              return `${androidPanel}
+                <div class="settings-buttons">
+                  ${button(`Review bank alerts${a.pendingCount ? ` (${a.pendingCount})` : ''}`, 'open-alerts', '', a.pendingCount ? 'primary small' : 'ghost small')}
+                  ${button(icon('upload', 15) + 'Import PhonePe PDF', 'open-phonepe-import', '', 'ghost small')}
+                </div>
+                <label class="field"><span>POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
+                <label class="field"><span>Ingest token (x-ingest-token)</span><input readonly value="${esc(s.ingestToken)}"></label>
+                <div class="settings-buttons">
+                  ${button('Generate new token', 'token')}
+                </div>
+                <details class="form-details">
+                  <summary>Test a CBI SMS message</summary>
+                  <form data-form="alert-test" class="alert-test-form" novalidate>
+                    <label class="field">
+                      <span>Sender ID</span>
+                      <input name="sender" value="VM-CENTBK-T" maxlength="32">
+                    </label>
+                    <label class="field">
+                      <span>SMS text</span>
+                      <textarea name="rawSms" rows="3" placeholder="Paste a CBI SMS to test parsing (OTPs and mandates are always ignored)…"></textarea>
+                    </label>
+                    <p class="fine" data-alert-test-preview hidden></p>
+                    <div class="settings-buttons">
+                      ${button('Fill sample UPI debit', 'alerts-fill-sample', '', 'small ghost')}
+                      ${button('Preview parse', 'alerts-preview-sms', '', 'small ghost')}
+                      <button class="btn primary small" type="submit">Send test to Pending</button>
+                    </div>
+                  </form>
+                </details>`;
+            })()}
           </div>
         </details>
 
@@ -2451,6 +2580,414 @@ function openReconcile() {
   );
 }
 
+function alertBucketOptions(txTypeKey, selectedId) {
+  const allowed = app.data.categories.filter(c =>
+    (!c.archived || c.id === selectedId || ['withdraw', 'refund'].includes(txTypeKey)) &&
+    (['expense', 'refund'].includes(txTypeKey)
+      ? ['bill', 'spending'].includes(type(c))
+      : ['saving', 'investment', 'loan'].includes(type(c)))
+  );
+  const groups = new Map();
+  for (const c of allowed) {
+    const btName = catBucketType(c)?.name || 'Buckets';
+    if (!groups.has(btName)) groups.set(btName, []);
+    groups.get(btName).push(c);
+  }
+  const hasSelected = allowed.some(c => c.id === selectedId);
+  return '<option value="" ' + (!hasSelected ? 'selected ' : '') + 'disabled>Choose a bucket</option>' +
+    [...groups.entries()].map(([gName, items]) =>
+      `<optgroup label="${esc(gName)}">${items.map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${esc(c.name)}${c.archived ? ' (Paused)' : ` · ${money(c.balancePaise)}`}</option>`).join('')}</optgroup>`
+    ).join('');
+}
+
+function formatAlertTime(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function alertCard(a) {
+  const isOut = a.direction === 'out';
+  const defaultType = a.suggestedType || (isOut ? 'expense' : 'income');
+  const typeChoices = isOut
+    ? [['expense', 'Expense'], ['transfer', 'Transfer']]
+    : [['income', 'Income'], ['refund', 'Refund'], ['withdraw', 'Withdraw']];
+  const quickSpending = active().filter(c => type(c) === 'spending').slice(0, 6);
+  const selectedId = a.suggestedCategoryId || '';
+  const initialPeriod = paymentPeriodFor(a.date, selectedId && isOut ? cat(selectedId) : null, app.data.settings);
+  const meta = [
+    formatAlertTime(a.receivedAt) || shortDate(a.date),
+    a.reference ? `Ref ${a.reference}` : '',
+    a.accountTail ? `A/c ••${a.accountTail}` : '',
+    a.reportedBalancePaise != null ? `Bank bal ${money(a.reportedBalancePaise)}` : ''
+  ].filter(Boolean);
+  const defaultNotes = a.reference ? `UPI Ref ${a.reference}` : '';
+
+  return `<form class="alert-card" data-form="alert-confirm" data-id="${esc(a.id)}" data-direction="${esc(a.direction)}" data-budget-override="false" novalidate>
+    <div class="alert-card-head">
+      <div class="alert-card-title">
+        <span class="alert-dir-pill ${isOut ? 'is-out' : 'is-in'}">${isOut ? 'Debit' : 'Credit'}</span>
+        <strong class="alert-amount ${isOut ? '' : 'positive'}">${isOut ? '−' : '+'}${money(a.amountPaise)}</strong>
+      </div>
+      <small class="alert-meta">${esc(meta.join(' · '))}</small>
+    </div>
+    ${a.possibleDuplicates?.length ? `
+      <div class="alert-dup-box">
+        <div>
+          <strong>Possible duplicate already in Khaata</strong>
+          ${a.possibleDuplicates.map(d => `<small>${esc(d.description)} · ${shortDate(d.date)} · ${d.source === 'manual' ? 'Manual entry' : 'Recorded alert'}${cat(d.categoryId) ? ` (${esc(cat(d.categoryId).name)})` : ''}</small>`).join('')}
+        </div>
+        ${button('Dismiss duplicate', 'alert-dismiss', `data-id="${esc(a.id)}" data-reason="Duplicate of existing entry"`, 'small ghost')}
+      </div>` : ''}
+    <div class="tx-type-pills alert-type-pills" role="group" aria-label="Transaction type">
+      ${typeChoices.map(([v, l]) => `<button type="button" class="tx-pill ${v === defaultType ? 'active' : ''}" data-action="alert-type" data-type="${v}">${l}</button>`).join('')}
+    </div>
+    <input type="hidden" name="txType" value="${esc(defaultType)}">
+    ${!isOut && a.reversiblePayments?.length ? `
+      <label class="field alert-reverse-field">
+        <span>Returning a failed payment? <em>optional</em></span>
+        <select name="reverseTransactionId">
+          <option value="">No — record as normal ${defaultType}</option>
+          ${a.reversiblePayments.map(p => `<option value="${esc(p.id)}">Reverse: ${esc(p.description)} (${money(p.amountPaise)} on ${shortDate(p.date)} · ${esc(cat(p.categoryId)?.name || 'Bucket')})</option>`).join('')}
+        </select>
+      </label>` : ''}
+    ${!isOut && app.data.settings.paydayCycles ? `
+      <label class="check highlight-check" data-alert-salary ${defaultType === 'income' ? '' : 'hidden'}>
+        <input type="checkbox" name="salary">
+        <span>Salary received · Start a new cycle</span>
+      </label>` : ''}
+    <div class="alert-card-fields">
+      <label class="field">
+        <span>Description</span>
+        <input name="description" value="${esc(a.description)}" maxlength="120" placeholder="e.g. Lunch, groceries, auto" required>
+      </label>
+      <label class="field" data-alert-category ${defaultType === 'income' ? 'hidden' : ''}>
+        <span>Bucket</span>
+        <select name="categoryId" data-selected="${esc(selectedId)}" ${defaultType === 'income' ? 'disabled' : 'required'}>
+          ${alertBucketOptions(defaultType, selectedId)}
+        </select>
+      </label>
+    </div>
+    ${isOut && quickSpending.length ? `
+      <div class="alert-quick-buckets" data-alert-quick ${defaultType === 'expense' ? '' : 'hidden'}>
+        ${quickSpending.map(c => `<button type="button" class="type-chip ${c.id === selectedId ? 'active' : ''}" data-action="alert-pick-bucket" data-cat="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
+      </div>` : ''}
+    <label class="check highlight-check" data-alert-settled hidden>
+      <input type="checkbox" name="settled">
+      <span>Mark this cycle’s bill / EMI as fully paid</span>
+    </label>
+    <p class="hint bucket-warning" data-alert-warning hidden></p>
+    <details class="form-details alert-more">
+      <summary>Edit amount, date, cycle or view SMS</summary>
+      <div class="form-grid">
+        ${amountField('Amount', 'amount', rupees(a.amountPaise))}
+        <label class="field">
+          <span>Date money moved</span>
+          <input name="date" type="date" value="${esc(a.date)}" min="${app.data.settings.openingDate || ''}" max="${today()}" required>
+        </label>
+      </div>
+      <label class="field" data-alert-period>
+        <span>Budget cycle</span>
+        <input name="budgetPeriod" type="month" value="${esc(initialPeriod)}" required>
+      </label>
+      <label class="field">
+        <span>Note <em>optional</em></span>
+        <input name="notes" value="${esc(defaultNotes)}" maxlength="300" placeholder="Optional note…">
+      </label>
+      ${a.rawSnippet ? `<p class="alert-snippet">${esc(a.rawSnippet)}</p>` : ''}
+    </details>
+    <div class="alert-card-actions">
+      <button class="btn primary small" type="submit">Confirm &amp; record</button>
+      ${button('Dismiss', 'alert-dismiss', `data-id="${esc(a.id)}"`, 'small ghost')}
+    </div>
+  </form>`;
+}
+
+function updateAlertCard(form) {
+  if (!form) return;
+  const k = form.elements.txType.value;
+  const reversing = Boolean(form.elements.reverseTransactionId?.value);
+  const select = form.elements.categoryId;
+  const currentSel = select.value || select.dataset.selected || '';
+
+  for (const pill of $$('.alert-type-pills .tx-pill', form)) {
+    pill.classList.toggle('active', pill.dataset.type === k);
+    pill.disabled = reversing;
+  }
+
+  const hideCategory = k === 'income' || reversing;
+  const catWrap = $('[data-alert-category]', form);
+  if (catWrap) catWrap.hidden = hideCategory;
+  select.disabled = hideCategory;
+  select.required = !hideCategory;
+  if (!hideCategory) {
+    select.innerHTML = alertBucketOptions(k, currentSel);
+    const stillValid = [...select.options].some(o => o.value && o.value === currentSel);
+    select.value = stillValid ? currentSel : '';
+    select.dataset.selected = select.value;
+  }
+
+  const quick = $('[data-alert-quick]', form);
+  if (quick) {
+    quick.hidden = reversing || k !== 'expense';
+    for (const chip of $$('[data-action="alert-pick-bucket"]', quick)) {
+      chip.classList.toggle('active', chip.dataset.cat === select.value);
+    }
+  }
+
+  const salaryBox = $('[data-alert-salary]', form);
+  if (salaryBox) {
+    salaryBox.hidden = reversing || k !== 'income';
+    if (salaryBox.hidden && form.elements.salary) form.elements.salary.checked = false;
+  }
+  const startingSalary = Boolean(!reversing && k === 'income' && form.elements.salary?.checked);
+
+  const periodWrap = $('[data-alert-period]', form);
+  if (periodWrap) periodWrap.hidden = reversing || startingSalary;
+
+  const c = !hideCategory ? cat(select.value) : null;
+  const isBill = Boolean(c && ['bill', 'loan'].includes(type(c)) && txMapping[k]?.direction === 'out' && !reversing);
+  const settledWrap = $('[data-alert-settled]', form);
+  if (settledWrap) {
+    settledWrap.hidden = !isBill;
+    if (!isBill && form.elements.settled) form.elements.settled.checked = false;
+  }
+
+  if (form.dataset.budgetOverride !== 'true' && form.elements.date?.value && form.elements.budgetPeriod) {
+    form.elements.budgetPeriod.value = paymentPeriodFor(
+      form.elements.date.value,
+      txMapping[k]?.direction === 'out' ? c : null,
+      app.data.settings
+    );
+  }
+
+  const warn = $('[data-alert-warning]', form);
+  if (warn) {
+    const amount = paise(form.elements.amount?.value || 0);
+    const gap = c ? amount - (c.balancePaise || 0) : 0;
+    const showWarn = Boolean(c && !reversing && txMapping[k]?.direction === 'out' && gap > 0);
+    warn.hidden = !showWarn;
+    warn.textContent = showWarn
+      ? `Heads up: ${c.name} only has ${money(c.balancePaise)}, so it will be ${money(gap)} short.`
+      : '';
+  }
+}
+
+function openAlerts(tab = null) {
+  const a = alertsState();
+  const activeTab = tab || (a.pendingCount > 0 ? 'pending' : 'reviewed');
+  const reviewedRows = a.reviewed.map(item => {
+    const summary = item.confirmedSummary;
+    const desc = summary?.description || item.description;
+    const amount = summary?.amountPaise ?? item.amountPaise;
+    const dir = summary?.direction || item.direction;
+    const bucket = summary?.categoryId ? cat(summary.categoryId)?.name : summary?.startsCycle ? 'Salary · cycle start' : summary?.kind === 'income' ? 'Income' : null;
+    const sub = [
+      shortDate(summary?.date || item.date),
+      item.status === 'confirmed' ? (bucket || 'Recorded') : (item.dismissReason || 'Dismissed'),
+      item.status === 'confirmed' && !item.transactionExists ? 'Entry deleted from Activity' : ''
+    ].filter(Boolean).join(' · ');
+    return `<div class="alert-reviewed-row">
+      <div class="alert-reviewed-main">
+        <div class="row">
+          <span class="alert-status-pill ${item.status === 'confirmed' ? 'is-on' : 'is-off'}">${item.status === 'confirmed' ? 'Confirmed' : 'Dismissed'}</span>
+          <strong>${esc(desc)}</strong>
+        </div>
+        <small>${esc(sub)}</small>
+      </div>
+      <div class="alert-reviewed-right">
+        <strong class="${dir === 'in' ? 'positive' : ''}">${dir === 'in' ? '+' : '−'}${money(amount)}</strong>
+        ${button(item.status === 'confirmed' ? 'Undo' : 'Restore', 'alert-undo', `data-id="${esc(item.id)}"`, 'small ghost')}
+      </div>
+    </div>`;
+  }).join('');
+
+  modal(
+    'Bank & UPI alerts',
+    `<div class="alert-tabs-bar">
+      <div class="alert-tabs" role="tablist">
+        <button type="button" class="type-chip ${activeTab === 'pending' ? 'active' : ''}" data-action="alert-tab" data-tab="pending" aria-selected="${activeTab === 'pending'}">Waiting (${a.pendingCount})</button>
+        <button type="button" class="type-chip ${activeTab === 'reviewed' ? 'active' : ''}" data-action="alert-tab" data-tab="reviewed" aria-selected="${activeTab === 'reviewed'}">Recently reviewed (${a.reviewed.length})</button>
+      </div>
+      ${button(icon('upload', 14) + 'Import PhonePe PDF', 'open-phonepe-import', '', 'small ghost')}
+    </div>
+    ${activeTab === 'pending'
+      ? (a.pending.length
+          ? `<div class="alert-stack">${a.pending.map(alertCard).join('')}</div>`
+          : `<div class="empty">All caught up — no pending bank alerts.<br><small>Incoming CBI alerts or imported PhonePe statements will wait here until you confirm them.</small></div>`)
+      : (reviewedRows
+          ? `<p class="hint">Undo a confirmed alert to remove its transaction from your ledger and move it back to Waiting.</p><div class="alert-reviewed-list">${reviewedRows}</div>`
+          : '<div class="empty">No recently reviewed alerts yet.</div>')}`,
+    'Nothing affects your balance, buckets or salary cycles until you confirm it.',
+    '🏦'
+  );
+  for (const form of $$('#modal-root [data-form="alert-confirm"]')) {
+    updateAlertCard(form);
+  }
+}
+
+let phonePePreview = null;
+
+function openPhonePeImport(preview = null) {
+  phonePePreview = preview;
+  const defaultTail = mobileAlertStatus()?.accountTail ?? '1694';
+  const openingDate = app.data.settings.openingDate || '';
+
+  if (!preview) {
+    modal(
+      'Import PhonePe statement PDF',
+      `<div class="phonepe-import-setup">
+        <p class="hint">Export a PDF from <strong>PhonePe → History → Download Statement</strong>. Khaata skips anything already captured by CBI SMS (matching exact UTR), filters to your CBI account, and previews every new item before adding to Pending.</p>
+        <div class="form-grid">
+          <label class="field">
+            <span>CBI account last 4 digits</span>
+            <input id="phonepe-tail" maxlength="4" inputmode="numeric" placeholder="1694 (or blank for all)" value="${esc(defaultTail)}">
+          </label>
+          <label class="field">
+            <span>Only on or after <em>optional</em></span>
+            <input id="phonepe-from" type="date" value="${esc(openingDate)}" min="${esc(openingDate)}" max="${today()}">
+          </label>
+        </div>
+        ${openingDate ? `<p class="fine">Transactions before your Khaata opening date (${shortDate(openingDate)}) are automatically skipped so your starting balance isn’t counted twice.</p>` : ''}
+        <div class="settings-buttons">
+          <label class="btn primary">${icon('upload', 16)} Choose PhonePe PDF<input id="phonepe-pdf-file" type="file" accept=".pdf,application/pdf" hidden></label>
+          ${button('Back to alerts', 'open-alerts', '', 'ghost')}
+        </div>
+      </div>`,
+      'Preview before importing — nothing touches your balance until you confirm in Pending.',
+      '📄'
+    );
+    return;
+  }
+
+  const c = preview.counts || {};
+  const skippedParts = [
+    c.alreadyRecorded ? `${c.alreadyRecorded} already in ledger` : '',
+    c.alreadyPending ? `${c.alreadyPending} already waiting` : '',
+    c.skippedOtherAccount ? `${c.skippedOtherAccount} other account` : '',
+    c.skippedBeforeOpening ? `${c.skippedBeforeOpening} before opening date` : '',
+    c.skippedBeforeFromDate ? `${c.skippedBeforeFromDate} before selected date` : '',
+    c.skippedFailed ? `${c.skippedFailed} failed/pending` : '',
+    c.skippedFuture ? `${c.skippedFuture} future date` : ''
+  ].filter(Boolean);
+
+  const selectableCount = (preview.candidates?.length || 0) + (preview.enrichments?.length || 0);
+  const initialSelected =
+    (preview.candidates || []).filter(item => item.selectedByDefault).length +
+    (preview.enrichments?.length || 0);
+
+  modal(
+    'PhonePe statement preview',
+    `<form data-form="phonepe-commit" class="phonepe-preview-form" novalidate>
+      <div class="phonepe-summary-bar">
+        <div>
+          <strong>${preview.statementRange ? esc(preview.statementRange) : `${preview.pageCount} page${preview.pageCount === 1 ? '' : 's'}`}</strong>
+          <small>${preview.totalParsed} transaction${preview.totalParsed === 1 ? '' : 's'} read across ${preview.pageCount} page${preview.pageCount === 1 ? '' : 's'}${preview.accountTail ? ` · filtered to A/c ••${esc(preview.accountTail)}` : ''}</small>
+        </div>
+        <div class="phonepe-summary-pills">
+          <span class="alert-status-pill is-on">${c.newCount || 0} new</span>
+          ${c.enrichCount ? `<span class="alert-status-pill is-on">${c.enrichCount} enrich CBI SMS</span>` : ''}
+          ${skippedParts.length ? `<span class="alert-status-pill is-off">${esc(skippedParts.join(' · '))}</span>` : ''}
+        </div>
+      </div>
+      ${c.unparsedCount ? `<p class="hint bucket-warning">Heads up: ${c.unparsedCount} row${c.unparsedCount === 1 ? '' : 's'} could not be read cleanly and were skipped. Check your PhonePe statement if an entry is missing.</p>` : ''}
+      ${preview.enrichments?.length ? `
+        <div class="phonepe-section">
+          <span class="eyebrow">Enrich waiting CBI SMS alerts (${preview.enrichments.length})</span>
+          <p class="fine">These UTRs are already in Waiting from CBI SMS — selecting them adds the PhonePe merchant/person name without creating duplicates.</p>
+          <div class="phonepe-list">
+            ${preview.enrichments.map((item, idx) => `
+              <label class="phonepe-row">
+                <input type="checkbox" name="enrich" value="${idx}" checked>
+                <span class="phonepe-row-main">
+                  <strong>${esc(item.existingDescription)} → ${esc(item.description)}</strong>
+                  <small>${shortDate(item.date)}${item.timeText ? ' · ' + esc(item.timeText) : ''}${item.reference ? ' · UTR ' + esc(item.reference) : ''}</small>
+                </span>
+                <strong class="${item.direction === 'in' ? 'positive' : ''}">${item.direction === 'in' ? '+' : '−'}${money(item.amountPaise)}</strong>
+              </label>`).join('')}
+          </div>
+        </div>` : ''}
+      ${preview.candidates?.length ? `
+        <div class="phonepe-section">
+          <div class="between">
+            <span class="eyebrow">New transactions (${preview.candidates.length})</span>
+            <div class="row">
+              ${button('Select all', 'phonepe-select-all', '', 'small ghost')}
+              ${button('None', 'phonepe-select-none', '', 'small ghost')}
+            </div>
+          </div>
+          <div class="phonepe-list">
+            ${preview.candidates.map((item, idx) => {
+              const dup = item.possibleDuplicates?.[0];
+              const suggested = item.suggestedCategoryId ? cat(item.suggestedCategoryId)?.name : null;
+              return `<label class="phonepe-row ${dup ? 'is-dup' : ''}">
+                <input type="checkbox" name="candidate" value="${idx}" ${item.selectedByDefault ? 'checked' : ''}>
+                <span class="phonepe-row-main">
+                  <strong>${esc(item.description)}</strong>
+                  <small>${shortDate(item.date)}${item.timeText ? ' · ' + esc(item.timeText) : ''}${suggested ? ' · Suggested: ' + esc(suggested) : item.suggestedType === 'refund' ? ' · Suggested: Refund' : ''}${item.reference ? ' · UTR ' + esc(item.reference) : ''}</small>
+                  ${dup ? `<small class="phonepe-dup-note">Unchecked: matches ${dup.source === 'manual' ? 'manual entry' : 'existing entry'} "${esc(dup.description)}" on ${shortDate(dup.date)}</small>` : ''}
+                </span>
+                <strong class="${item.direction === 'in' ? 'positive' : ''}">${item.direction === 'in' ? '+' : '−'}${money(item.amountPaise)}</strong>
+              </label>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
+      ${!selectableCount ? '<div class="empty">Nothing new to import — every matching transaction from this statement is already in Khaata.</div>' : ''}
+      <div class="modal-actions">
+        ${button('Choose another PDF', 'open-phonepe-import', '', 'ghost')}
+        ${selectableCount ? `<button class="btn primary" type="submit" data-phonepe-submit ${initialSelected ? '' : 'disabled'}>Add ${initialSelected} to Pending</button>` : button('View Pending alerts', 'open-alerts', '', 'primary')}
+      </div>
+    </form>`,
+    'Uncheck any test or self-transfer before adding to Pending.',
+    '📄'
+  );
+}
+
+function updatePhonePeSelectionCount() {
+  const form = $('[data-form="phonepe-commit"]');
+  if (!form) return;
+  const count = $$('input[type="checkbox"]:checked', form).length;
+  const btn = $('[data-phonepe-submit]', form);
+  if (btn) {
+    btn.disabled = count === 0;
+    btn.textContent = count ? `Add ${count} to Pending` : 'Select transactions to add';
+  }
+}
+
+async function uploadPhonePePdf(file) {
+  if (!file) return;
+  if (mobileStore && !navigator.onLine) throw new Error('You need an internet connection to import a PhonePe PDF.');
+  if (file.size > 8 * 1024 * 1024) throw new Error('PDF file is larger than 8 MB.');
+  const tail = ($('#phonepe-tail')?.value || '').replace(/\D/g, '').slice(-4);
+  const fromDate = $('#phonepe-from')?.value || '';
+  const qs = new URLSearchParams({ period: app.period });
+  if (tail) qs.set('accountTail', tail);
+  if (fromDate) qs.set('fromDate', fromDate);
+  const response = await fetch(`/api/alerts/import/phonepe/preview?${qs.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/pdf' },
+    body: file
+  });
+  const data = await response.json();
+  if (data.code === 'LOGIN') {
+    if (deviceGate('expired')) throw new Error('Unlock Khaata to continue.');
+  }
+  if (!response.ok) throw new Error(data.error || 'Could not read that PhonePe PDF.');
+  openPhonePeImport(data);
+}
+
+async function undoAlertAction(alertId) {
+  const res = await change(`/api/alerts/${alertId}/undo`, {});
+  render();
+  if (app.modal && $('#modal-root .alert-tabs')) {
+    openAlerts('pending');
+  }
+  toast(res.transactionDeleted ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
+}
+
 function help() {
   modal(
     'How Khaata works',
@@ -2801,6 +3338,102 @@ async function handleAction(el) {
         toast('Token replaced.');
       }
       break;
+    case 'open-alerts':
+      openAlerts();
+      break;
+    case 'open-phonepe-import':
+      openPhonePeImport();
+      break;
+    case 'phonepe-select-all':
+      for (const box of $$('[data-form="phonepe-commit"] input[type="checkbox"]')) box.checked = true;
+      updatePhonePeSelectionCount();
+      break;
+    case 'phonepe-select-none':
+      for (const box of $$('[data-form="phonepe-commit"] input[type="checkbox"]')) box.checked = false;
+      updatePhonePeSelectionCount();
+      break;
+    case 'alert-tab':
+      openAlerts(el.dataset.tab || 'pending');
+      break;
+    case 'alert-type': {
+      const form = el.closest('[data-form="alert-confirm"]');
+      if (form && form.elements.txType) {
+        form.elements.txType.value = el.dataset.type;
+        updateAlertCard(form);
+      }
+      break;
+    }
+    case 'alert-pick-bucket': {
+      const form = el.closest('[data-form="alert-confirm"]');
+      if (form && form.elements.categoryId) {
+        form.elements.categoryId.value = el.dataset.cat;
+        form.elements.categoryId.dataset.selected = el.dataset.cat;
+        updateAlertCard(form);
+      }
+      break;
+    }
+    case 'alert-dismiss': {
+      const reason = el.dataset.reason || '';
+      await change(`/api/alerts/${id}/dismiss`, { reason });
+      render();
+      if (alertsState().pendingCount > 0) openAlerts('pending');
+      else close();
+      toast('Alert dismissed.', {
+        actionLabel: 'Undo',
+        onAction: () => undoAlertAction(id)
+      });
+      break;
+    }
+    case 'alert-undo':
+      await undoAlertAction(id);
+      break;
+    case 'alerts-android-pause': {
+      if (!mobileAlerts) break;
+      const tail = $('[data-form="alerts-android-config"] [name=accountTail]')?.value || '';
+      mobileAlerts.configure(false, tail.replace(/\D/g, '').slice(-4), app.data.settings.ingestToken || '');
+      render();
+      toast('CBI SMS capture paused.');
+      break;
+    }
+    case 'alerts-android-permission':
+      if (mobileAlerts) mobileAlerts.requestPermission();
+      break;
+    case 'alerts-android-settings':
+      if (mobileAlerts) mobileAlerts.openAppSettings();
+      break;
+    case 'alerts-android-retry':
+      if (mobileAlerts) {
+        mobileAlerts.retry();
+        toast('Retrying queued SMS alerts…');
+        setTimeout(() => void checkLedger(), 2000);
+      }
+      break;
+    case 'alerts-fill-sample': {
+      const form = $('[data-form="alert-test"]');
+      if (form) {
+        form.elements.sender.value = 'VM-CENTBK-T';
+        form.elements.rawSms.value = `A/c XX1694 debited by Rs. 165.00 via UPI with Ref No. ${String(Date.now()).slice(-12)} Total Bal Rs. 1697.14 Clr Bal Rs. 1697.14. -CBoI`;
+      }
+      break;
+    }
+    case 'alerts-preview-sms': {
+      const form = $('[data-form="alert-test"]');
+      if (!form) break;
+      const preview = $('[data-alert-test-preview]', form);
+      const rawSms = form.elements.rawSms.value.trim();
+      if (!rawSms) throw new Error('Paste a sample CBI SMS first.');
+      const res = await api('/api/alerts/test', {
+        method: 'POST',
+        body: { previewOnly: true, sender: form.elements.sender.value.trim(), rawSms }
+      });
+      if (preview) {
+        preview.hidden = false;
+        preview.textContent = res.parsed
+          ? `Parsed: ${res.parsed.direction === 'out' ? 'Debit' : 'Credit'} ₹${res.parsed.amount} · ${res.parsed.description}${res.parsed.reference ? ' · Ref ' + res.parsed.reference : ''}${res.parsed.balance != null ? ' · Bal ₹' + res.parsed.balance : ''}`
+          : `Ignored (${res.ignoredReason || 'not a CBI transaction SMS'}).`;
+      }
+      break;
+    }
   }
 }
 
@@ -3040,6 +3673,99 @@ document.addEventListener('submit', async event => {
       render();
       if (response.adjustment) openCorrection(response.adjustment);
       else toast('Your balances match.');
+    } else if (form === 'alert-confirm') {
+      const alertId = f.dataset.id;
+      const reverseTransactionId = String(data.get('reverseTransactionId') || '').trim();
+      const txTypeKey = data.get('txType');
+      const mapping = txMapping[txTypeKey];
+      const payload = reverseTransactionId
+        ? {
+            reverseTransactionId,
+            amountPaise: paise(data.get('amount')),
+            description: data.get('description'),
+            notes: data.get('notes')
+          }
+        : {
+            txType: txTypeKey,
+            amountPaise: paise(data.get('amount')),
+            description: data.get('description'),
+            date: data.get('date'),
+            budgetPeriod: data.get('budgetPeriod'),
+            periodPinned: f.dataset.budgetOverride === 'true',
+            salaryPeriod:
+              mapping.kind === 'income' && data.get('salary')
+                ? salaryPeriodFor(data.get('date'), app.data.settings)
+                : undefined,
+            categoryId: mapping.kind === 'income' ? null : data.get('categoryId'),
+            notes: data.get('notes')
+          };
+      if (!reverseTransactionId && mapping.kind !== 'income' && !payload.categoryId) {
+        f.elements.categoryId.focus();
+        throw new Error('Choose a bucket before confirming.');
+      }
+      const c = payload.categoryId ? cat(payload.categoryId) : null;
+      if (!reverseTransactionId && c && ['bill', 'loan'].includes(type(c)) && mapping.direction === 'out') {
+        payload.settleBill = data.get('settled') === 'on';
+      }
+      if (payload.salaryPeriod && Date.parse(cycleStart(payload.salaryPeriod, app.data.settings)) - Date.parse(payload.date) > 14 * 86400000 &&
+          !confirm('This is more than two weeks early. Start another salary cycle on ' + shortDate(payload.date) + '?')) return;
+      const res = await change(`/api/alerts/${alertId}/confirm`, payload);
+      render();
+      if (alertsState().pendingCount > 0) openAlerts('pending');
+      else close();
+      const label = res.transaction?.categoryId
+        ? `${money(res.transaction.amountPaise)} → ${cat(res.transaction.categoryId)?.name || 'Recorded'}`
+        : `${money(res.transaction?.amountPaise || 0)} recorded`;
+      toast(`Confirmed ${label}`, {
+        actionLabel: 'Undo',
+        onAction: () => undoAlertAction(alertId)
+      });
+    } else if (form === 'alerts-android-config') {
+      if (!mobileAlerts) throw new Error('Android SMS capture is only available in the Khaata Android app.');
+      const tail = String(data.get('accountTail') || '').replace(/\D/g, '');
+      if (tail && tail.length !== 4) throw new Error('Enter the last 4 digits of your CBI account (or leave blank).');
+      mobileAlerts.configure(true, tail, app.data.settings.ingestToken || '');
+      render();
+      const ms = mobileAlertStatus();
+      toast(ms?.permissionGranted ? 'CBI SMS capture enabled.' : 'Saved — grant SMS permission to start capturing.');
+    } else if (form === 'phonepe-commit') {
+      if (!phonePePreview) throw new Error('Upload the PhonePe PDF again to preview it.');
+      const items = [];
+      for (const box of $$('input[name="enrich"]:checked', f)) {
+        const row = phonePePreview.enrichments?.[Number(box.value)];
+        if (row) items.push(row);
+      }
+      for (const box of $$('input[name="candidate"]:checked', f)) {
+        const row = phonePePreview.candidates?.[Number(box.value)];
+        if (row) items.push(row);
+      }
+      if (!items.length) throw new Error('Select at least one transaction to add to Pending.');
+      const res = await change('/api/alerts/import/phonepe/commit', { items });
+      phonePePreview = null;
+      render();
+      openAlerts('pending');
+      const imp = res.imported || {};
+      const parts = [];
+      if (imp.added) parts.push(`Added ${imp.added} to Pending`);
+      if (imp.enriched) parts.push(`Enriched ${imp.enriched} waiting alert${imp.enriched === 1 ? '' : 's'}`);
+      if (!parts.length) parts.push('No new alerts added (already recorded)');
+      toast(parts.join(' · ') + '.');
+    } else if (form === 'alert-test') {
+      const rawSms = String(data.get('rawSms') || '').trim();
+      if (!rawSms) throw new Error('Paste a sample CBI SMS first.');
+      const res = await change('/api/alerts/test', {
+        sender: String(data.get('sender') || '').trim(),
+        rawSms
+      });
+      render();
+      if (res.result?.ignored) {
+        toast(`Ignored (${res.result.reason}) — not added to Pending.`);
+      } else if (res.result?.duplicate) {
+        toast('Duplicate alert — already seen, not added again.');
+      } else {
+        openAlerts('pending');
+        toast('Test alert added to Pending.');
+      }
     }
   } catch (error) {
     toast(error.message, true);
@@ -3076,6 +3802,11 @@ document.addEventListener('input', event => {
   if (event.target.closest('[data-form=tx]')) {
     syncTransactionPeriod(event.target.closest('[data-form=tx]'), event.target.name);
     updateTransactionWarning();
+  }
+  if (event.target.closest('[data-form=alert-confirm]')) {
+    const f = event.target.closest('[data-form=alert-confirm]');
+    if (event.target.name === 'budgetPeriod') f.dataset.budgetOverride = 'true';
+    updateAlertCard(f);
   }
   if (event.target.closest('[data-form=move]')) updateMoveWarning();
   if (event.target.dataset.control === 'search') {
@@ -3150,12 +3881,34 @@ document.addEventListener('change', async event => {
       syncTransactionPeriod(event.target.closest('[data-form=tx]'), event.target.name);
       updateTransactionWarning();
     }
+    if (event.target.closest('[data-form=alert-confirm]')) {
+      const f = event.target.closest('[data-form=alert-confirm]');
+      if (event.target.name === 'budgetPeriod') f.dataset.budgetOverride = 'true';
+      if (event.target.name === 'categoryId') event.target.dataset.selected = event.target.value;
+      updateAlertCard(f);
+    }
     if (event.target.name === 'txType' || event.target.name === 'categoryId') updateTransactionFields();
     if (event.target.name === 'from' || event.target.name === 'to') updateMoveBalances();
     if (event.target.name === 'from') updateMoveWarning();
     if (event.target.name === 'history') {
       const field = $('[data-opening-cost]');
       if (field) field.hidden = event.target.value !== 'existing';
+    }
+    if (event.target.closest('[data-form="phonepe-commit"]') && event.target.type === 'checkbox') {
+      updatePhonePeSelectionCount();
+    }
+    if (event.target.id === 'phonepe-pdf-file') {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+      if (app.busy) return;
+      app.busy = true;
+      try {
+        toast('Reading PhonePe statement…');
+        await uploadPhonePePdf(file);
+      } finally {
+        app.busy = false;
+      }
     }
     if (event.target.id === 'restore-file') {
       const file = event.target.files[0];
@@ -3263,6 +4016,7 @@ if (mobileStore) {
   window.addEventListener('offline',()=>{offlineView=true;showSync();});
   window.addEventListener('online',()=>{
     mobileStore.retry();
+    if (mobileAlerts) mobileAlerts.retry();
     lastActivity=Date.now();
     void checkLedger();
   });
@@ -3273,6 +4027,7 @@ async function init() {
   try {
     await refresh();
     if (mobileStore) { queueVersion=mobileStore.pending(); mobileStore.retry(); }
+    if (mobileAlerts) mobileAlerts.retry();
   } catch (error) {
     if (mobileStore && error.message!=='Unlock Khaata to continue.') {
       const cached=mobileStore.snapshot();

@@ -12,6 +12,19 @@ import { createStore } from './lib/store.js';
 import { createCloudSync } from './lib/cloud-sync.js';
 import { createState, createDemoState, fitDefaultsToIncome } from './lib/seed.js';
 import {
+  commitAlertBatch,
+  confirmAlert,
+  deriveAlerts,
+  dismissAlert,
+  ignoredAlertReason,
+  ingestAlert,
+  parseCbiSms,
+  previewStatementImport,
+  undoAlert,
+  validateAlertsState,
+} from './lib/alerts.js';
+import { parsePhonePePdf } from './lib/phonepe.js';
+import {
   AppError,
   addTransaction,
   allocateMonth,
@@ -113,6 +126,19 @@ async function readJson(req) {
   } catch {
     throw new AppError('INVALID_JSON', 'Request body must be valid JSON.', 400);
   }
+}
+
+async function readBinary(req, maxBytes = 8 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      throw new AppError('BODY_TOO_LARGE', 'File is too large (maximum 8 MB).', 413);
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 function validateImportedState(data) {
@@ -305,6 +331,8 @@ function validateImportedState(data) {
     }
   }
 
+  validateAlertsState(data);
+
   return {
     ...data,
     version: data.version ?? 1,
@@ -335,8 +363,13 @@ function parseRupees(value) {
 }
 
 function stateResponse(store, extra = {}, period = budgetPeriodOf(store.get())) {
-  const state = clientState(store.get(),period);
+  const raw = store.get();
+  const state = clientState(raw, period);
+  state.derived.alerts = deriveAlerts(raw);
   delete state.expenseReceipts;
+  delete state.pendingAlerts;
+  delete state.alertSeenIds;
+  delete state.alertRules;
   return {state:{...state,ledgerRevision:store.revision,privateLogin:Boolean(access)},...extra};
 }
 
@@ -377,6 +410,13 @@ async function handleSetup(store, body) {
   return stateResponse(store, { warning: null });
 }
 
+function tokenMatches(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 async function handleIngest(store, req, url, body) {
   const state = structuredClone(store.get());
   const token =
@@ -384,109 +424,23 @@ async function handleIngest(store, req, url, body) {
     (typeof req.headers.authorization === 'string' && req.headers.authorization.replace(/^Bearer\s+/i, '')) ||
     (!access && url.searchParams.get('token'));
 
-  if (!token || token !== state.settings.ingestToken) {
+  if (!tokenMatches(token, state.settings.ingestToken)) {
     throw new AppError('UNAUTHORIZED', 'Invalid ingest token.', 401);
   }
 
-  const amountRupees = parseRupees(body.amount);
-  if (!Number.isFinite(amountRupees) || amountRupees <= 0) {
-    throw new AppError('INVALID_INPUT', 'amount must be a positive number in rupees.');
+  const result = ingestAlert(state, body);
+  if (result.duplicate || result.ignored) {
+    return {
+      duplicate: Boolean(result.duplicate),
+      ignored: Boolean(result.ignored),
+      ...(result.reason ? { reason: result.reason } : {}),
+      id: result.id ?? null,
+      ...(result.status ? { status: result.status } : {}),
+    };
   }
-  const amountPaise = Math.round(amountRupees * 100);
-
-  const direction = body.direction === 'in' || body.direction === 'out' ? body.direction : null;
-  if (!direction) {
-    throw new AppError('INVALID_INPUT', 'direction must be "in" or "out".');
-  }
-
-  const description = String(body.description || body.narration || 'Bank alert').trim().slice(0, 120);
-  let date = todayString();
-  if (body.date !== undefined && body.date !== null && body.date !== '') {
-    if (!isValidDate(body.date)) {
-      throw new AppError('INVALID_DATE', 'date must be a real date in YYYY-MM-DD format.');
-    }
-    date = body.date;
-  }
-  let kind = body.kind || (direction === 'in' ? 'income' : 'expense');
-  const externalId = body.externalId ? String(body.externalId).slice(0, 120) : null;
-
-  const existing = externalId
-    ? state.transactions.find((t) => t.externalId === externalId)
-    : null;
-  if (existing) {
-    return {duplicate:true, id:existing.id};
-  }
-
-  if (!externalId) {
-    const recent = [...state.transactions].reverse().find((t) => {
-      if (t.source !== 'alert' || t.date !== date) return false;
-      if (t.amountPaise !== amountPaise || t.direction !== direction || t.description !== description) {
-        return false;
-      }
-      const age = Date.now() - Date.parse(t.createdAt);
-      return Number.isFinite(age) && age >= 0 && age < 5 * 60 * 1000;
-    });
-    if (recent) {
-      return {duplicate:true, id:recent.id};
-    }
-  }
-
-  let categoryId = body.categoryId ?? null;
-  if (!categoryId && body.category) {
-    categoryId = state.categories.find(
-      (c) => !c.archived && c.name.toLowerCase() === String(body.category).trim().toLowerCase()
-    )?.id ?? null;
-  }
-  if (kind === 'expense' && !categoryId) {
-    categoryId = guessCategoryId(state, description, direction);
-  }
-  if (kind === 'transfer' && !categoryId) {
-    const transferCategories = state.categories.filter(
-      (category) =>
-        !category.archived &&
-        ['saving', 'investment', 'loan'].includes(categoryType(category))
-    );
-    categoryId =
-      transferCategories.find((category) => categoryType(category) === 'investment')?.id ||
-      transferCategories.find((category) => categoryType(category) === 'saving')?.id ||
-      transferCategories.find((category) => categoryType(category) === 'loan')?.id ||
-      null;
-  }
-
-  if (!body.kind && kind === 'expense' && categoryId) {
-    const category = state.categories.find((c) => c.id === categoryId);
-    if (category && ['saving', 'investment', 'loan'].includes(categoryType(category))) {
-      kind = 'transfer';
-    }
-  }
-
-  let targetBalancePaise = null;
-  if (body.balance !== undefined && body.balance !== null && body.balance !== '') {
-    const balanceRupees = parseRupees(body.balance);
-    if (!Number.isFinite(balanceRupees) || balanceRupees < 0) {
-      throw new AppError('INVALID_INPUT', 'balance must be a positive number in rupees.');
-    }
-    targetBalancePaise = Math.round(balanceRupees * 100);
-  }
-
-  const transaction = addTransaction(state, {
-    date,
-    description,
-    amountPaise,
-    direction,
-    kind,
-    categoryId,
-    source: 'alert',
-    externalId,
-  });
-
-  const adjustment =
-    targetBalancePaise === null
-      ? null
-      : reconcileBalance(state, targetBalancePaise, 'Auto-corrected from bank alert');
 
   await store.set(state);
-  return {duplicate:false, id:transaction.id, adjusted:Boolean(adjustment)};
+  return { duplicate: false, ignored: false, id: result.id, status: 'pending' };
 }
 
 // The background worker may append ordinary expenses only. Its token cannot
@@ -524,13 +478,14 @@ async function syncExpense(store, body, res) {
 
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
-  const writing = req.method !== 'GET';
+  const previewImport = req.method === 'POST' && pathname === '/api/alerts/import/phonepe/preview';
+  const writing = req.method !== 'GET' && !previewImport;
   const sync = req.method === 'POST' && pathname === '/api/expenses/sync';
   if (sync && (!access || !/^[a-f0-9]{64}$/.test(req.headers['x-expense-ticket'] || '')))
     throw new AppError('UNAUTHORIZED','Expense authorization required.',401);
   const ingest = req.method === 'POST' && pathname === '/api/ingest';
   if (req.method === 'GET' && pathname === '/api/health') return sendJson(res, 200, {ok:true, time:new Date().toISOString()});
-  if (writing && !ingest && !sync) {
+  if ((writing || previewImport) && !ingest && !sync) {
     const origin = req.headers.origin;
     const expectedOrigin = tunnel && req.headers.host === tunnel.host ? tunnel.origin :
       (remote ? 'https://' : 'http://') + req.headers.host;
@@ -760,6 +715,82 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/ingest') {
     const body = await readJson(req);
     return sendJson(res, 200, await handleIngest(store, req, url, body));
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alerts/import/phonepe/preview') {
+    const pdfBuffer = await readBinary(req, 8 * 1024 * 1024);
+    const parsed = parsePhonePePdf(pdfBuffer);
+    const accountTail = url.searchParams.get('accountTail') ?? '';
+    const fromDate = url.searchParams.get('fromDate') ?? '';
+    const preview = previewStatementImport(store.get(), parsed, { accountTail, fromDate });
+    return sendJson(res, 200, preview);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alerts/import/phonepe/commit') {
+    const body = await readJson(req);
+    const state = structuredClone(store.get());
+    const imported = commitAlertBatch(state, body.items);
+    if (imported.added > 0 || imported.enriched > 0) {
+      await store.set(state);
+    }
+    return sendJson(res, 200, reply({ imported }));
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alerts/test') {
+    const body = await readJson(req);
+    if (body.previewOnly) {
+      const parsed = typeof body.rawSms === 'string'
+        ? parseCbiSms(body.rawSms, { sender: body.sender || '', accountTail: body.accountTail || '' })
+        : null;
+      const reason = !parsed && typeof body.rawSms === 'string'
+        ? ignoredAlertReason(body.rawSms) || 'unrecognized_sms'
+        : null;
+      return sendJson(res, 200, { parsed, ignoredReason: reason });
+    }
+    const state = structuredClone(store.get());
+    const result = ingestAlert(state, body);
+    if (!result.duplicate && !result.ignored) await store.set(state);
+    return sendJson(res, 200, reply({ result: {
+      duplicate: Boolean(result.duplicate),
+      ignored: Boolean(result.ignored),
+      reason: result.reason ?? null,
+      id: result.id ?? null,
+      status: result.status ?? null,
+    } }));
+  }
+
+  const alertConfirmMatch = pathname.match(/^\/api\/alerts\/([^/]+)\/confirm$/);
+  if (alertConfirmMatch && req.method === 'POST') {
+    const body = await readJson(req);
+    const state = structuredClone(store.get());
+    const { alert, transaction } = confirmAlert(state, alertConfirmMatch[1], body);
+    await store.set(state);
+    return sendJson(
+      res,
+      200,
+      transaction.startsCycle ? stateResponse(store, { alert, transaction }) : reply({ alert, transaction })
+    );
+  }
+
+  const alertDismissMatch = pathname.match(/^\/api\/alerts\/([^/]+)\/dismiss$/);
+  if (alertDismissMatch && req.method === 'POST') {
+    const body = await readJson(req);
+    const state = structuredClone(store.get());
+    const { alert } = dismissAlert(state, alertDismissMatch[1], body);
+    await store.set(state);
+    return sendJson(res, 200, reply({ alert }));
+  }
+
+  const alertUndoMatch = pathname.match(/^\/api\/alerts\/([^/]+)\/undo$/);
+  if (alertUndoMatch && req.method === 'POST') {
+    const state = structuredClone(store.get());
+    const result = undoAlert(state, alertUndoMatch[1]);
+    await store.set(state);
+    return sendJson(
+      res,
+      200,
+      result.startsCycle ? stateResponse(store, result) : reply(result)
+    );
   }
 
   throw new AppError('NOT_FOUND', 'Not found.', 404);

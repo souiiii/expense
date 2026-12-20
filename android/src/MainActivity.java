@@ -14,11 +14,12 @@ import java.time.LocalDate;
 import java.util.Collections;
 import javax.net.ssl.HttpsURLConnection;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements AlertStore.Host {
     static final String ORIGIN = "https://rephrase-delighted-overall.ngrok-free.dev";
-    private static final int OPEN = 1, SAVE = 2;
+    private static final int OPEN = 1, SAVE = 2, SMS_PERMISSION = 4;
     private WebView web;
     private ExpenseStore expenses;
+    private AlertStore alerts;
     private LinearLayout failure;
     private ProgressBar progress;
     private ValueCallback<Uri[]> selection;
@@ -70,10 +71,12 @@ public final class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         // Identify every subresource request to the ngrok development domain.
-        s.setUserAgentString("KhaataAndroid/1.2");
+        s.setUserAgentString("KhaataAndroid/1.4");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         expenses=new ExpenseStore(this);
+        alerts=new AlertStore(this,this);
         web.addJavascriptInterface(expenses,"KhaataExpenses");
+        web.addJavascriptInterface(alerts,"KhaataAlerts");
         web.setWebViewClient(new WebViewClient() {
             // Only packaged pages and scripts ever own the native queue bridge.
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
@@ -106,7 +109,7 @@ public final class MainActivity extends Activity {
                 }
                 if (!unlocked) return true;
                 if ("/api/export".equals(u.getPath())) {
-                    choose(SAVE);
+                    choose(SAVE, "application/json");
                     return true;
                 }
                 return !"/".equals(u.getPath());
@@ -126,7 +129,16 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (selection != null) selection.onReceiveValue(null);
                 selection = callback;
-                choose(OPEN);
+                String mime = "application/json";
+                if (params != null && params.getAcceptTypes() != null) {
+                    for (String accept : params.getAcceptTypes()) {
+                        if (accept != null && accept.toLowerCase(java.util.Locale.ROOT).contains("pdf")) {
+                            mime = "application/pdf";
+                            break;
+                        }
+                    }
+                }
+                choose(OPEN, mime);
                 return true;
             }
         });
@@ -209,6 +221,7 @@ public final class MainActivity extends Activity {
     private void forget() {
         generation++;
         expenses.clearCache();
+        alerts.clearOnLogout();
         vault.forget();
         pending=null;
         hasSession=false;
@@ -258,6 +271,7 @@ public final class MainActivity extends Activity {
         try {
             String key=first == null ? vault.unlock() : first;
             expenses.retry();
+            alerts.retry();
             if (hasSession) reveal();
             else if (first==null && expenses.snapshot()!=null && !online()) { open(); reveal(); }
             else signIn(key,first!=null);
@@ -273,6 +287,7 @@ public final class MainActivity extends Activity {
             web.setVisibility(View.VISIBLE);
             web.animate().alpha(1f).setDuration(240).start();
         }
+        notifyAlertsUpdated();
     }
     private boolean online() {
         android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
@@ -351,10 +366,10 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() { back(); }
 
-    private void choose(int code) {
+    private void choose(int code, String mimeType) {
         Intent intent = new Intent(code == SAVE ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/json");
+        intent.setType(mimeType);
         if (code == SAVE) intent.putExtra(Intent.EXTRA_TITLE,"khaata-"+LocalDate.now()+".json");
         startActivityForResult(intent,code);
     }
@@ -396,6 +411,38 @@ public final class MainActivity extends Activity {
             String message=saved ? "Backup saved" : "Backup failed. Check your connection and sign-in.";
             runOnUiThread(() -> Toast.makeText(this,message,Toast.LENGTH_LONG).show());
         }).start();
+    }
+
+    @Override public void requestSmsPermission() {
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            requestPermissions(new String[]{android.Manifest.permission.RECEIVE_SMS}, SMS_PERMISSION);
+        });
+    }
+    @Override public void openAppSettings() {
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getPackageName(), null));
+            startActivity(intent);
+        });
+    }
+    @Override public void notifyAlertsUpdated() {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && web != null) {
+                web.evaluateJavascript("window.__khaataAlertsUpdated && window.__khaataAlertsUpdated()", null);
+            }
+        });
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == SMS_PERMISSION) {
+            boolean granted = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                Toast.makeText(this, "On Android 13+, open App Info → ⋮ → Allow restricted settings first.", Toast.LENGTH_LONG).show();
+            }
+            notifyAlertsUpdated();
+        }
     }
 
     @Override protected void onStart() {

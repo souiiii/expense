@@ -108,8 +108,25 @@ try {
  for(const view of ['dashboard','plan','transactions','wealth','settings']){
   vm.runInContext(`app.view=${JSON.stringify(view)};render()`,context);assert.ok(nodes['#app'].innerHTML.includes('Khaata'));
  }
- vm.runInContext("openTransaction();openFunding();openReconcile();openWorth('invest');openBucketType();openQuickAddBucket('investment');help()",context);
+ vm.runInContext("openTransaction();openFunding();openReconcile();openAlerts();openPhonePeImport();openWorth('invest');openBucketType();openQuickAddBucket('investment');help()",context);
  assert.ok(nodes['#modal-root'].innerHTML.includes('How Khaata works'));
+ // End-to-end pending bank alert ingestion, confirm, undo, dismiss and restore checks.
+ const token=(await ok('/api/state',undefined,'GET')).state.settings.ingestToken;
+ const smsRes=await (await fetch(`${base}/api/ingest`,{method:'POST',headers:{'content-type':'application/json','x-ingest-token':token},body:JSON.stringify({sender:'VM-CENTBK-T',rawSms:`A/c XX1694 debited by Rs. 165.00 via UPI with Ref No. 518142276011 Total Bal Rs. 1697.14 Clr Bal Rs. 1697.14. -CBoI`})})).json();
+ assert.equal(smsRes.duplicate,false);assert.equal(smsRes.status,'pending');
+ const stateWithPending=(await ok('/api/state',undefined,'GET')).state;
+ assert.equal(stateWithPending.derived.alerts.pendingCount,1);
+ const bankBeforeAlert=stateWithPending.derived.bankBalancePaise;
+ const confirmedAlert=await ok(`/api/alerts/${smsRes.id}/confirm`,{txType:'expense',categoryId:'groceries',description:'Groceries UPI'});
+ assert.equal(confirmedAlert.state.derived.bankBalancePaise,bankBeforeAlert-16500);
+ assert.equal(confirmedAlert.state.derived.alerts.pendingCount,0);
+ assert.equal((await request(`/api/alerts/${smsRes.id}/confirm`,{txType:'expense',categoryId:'groceries'})).status,409);
+ const undoneAlert=await ok(`/api/alerts/${smsRes.id}/undo`,{});
+ assert.equal(undoneAlert.state.derived.bankBalancePaise,bankBeforeAlert);
+ assert.equal(undoneAlert.state.derived.alerts.pendingCount,1);
+ const dismissedAlert=await ok(`/api/alerts/${smsRes.id}/dismiss`,{reason:'Duplicate'});
+ assert.equal(dismissedAlert.state.derived.alerts.pendingCount,0);
+ assert.equal((await ok(`/api/alerts/${smsRes.id}/undo`,{})).state.derived.alerts.pendingCount,1);
  const fresh=await ok('/api/setup',{monthlyIncomePaise:10000000,openingBalancePaise:0,paydayCycles:true});
  const salaryPeriod=salaryPeriodFor(today,fresh.state.settings);
  const receipt={date:today,kind:'income',direction:'in',amountPaise:10000000,description:'Salary',salaryPeriod};
