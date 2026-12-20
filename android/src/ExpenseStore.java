@@ -73,13 +73,15 @@ public final class ExpenseStore {
             return edit.commit();
         } catch(Exception e) { return false; }
     }
-    @JavascriptInterface public boolean enqueue(String json) {
+    @JavascriptInterface public synchronized boolean enqueue(String json) {
         try {
             JSONObject row=new JSONObject(json);
             if (!row.getString("ledger").equals(prefs.getString("ledger",null)) || !prefs.contains("ticket")) return false;
             String id=UUID.randomUUID().toString();
-            row.put("id",id).put("queuedAt",System.currentTimeMillis());
-            if (!prefs.edit().putString("q-"+id,seal("q-"+id,row.toString())).commit()) return false;
+            // Preserve enqueue order for a withdrawal followed by a move, even after a clock adjustment.
+            long sequence=Math.max(System.currentTimeMillis(),prefs.getLong("sequence",0)+1);
+            row.put("id",id).put("queuedAt",sequence);
+            if (!prefs.edit().putLong("sequence",sequence).putString("q-"+id,seal("q-"+id,row.toString())).commit()) return false;
         } catch(Exception e) { return false; }
         retry();
         return true;
@@ -141,7 +143,11 @@ public final class ExpenseStore {
     }
     // Returns: 1=synced & removed, 2=rejected with user-visible error, 0=transient retry later
     private int send(JSONObject row,String name) throws Exception {
-        String route="/api/alerts/sync".equals(row.optString("endpoint")) ? "/api/alerts/sync" : "/api/expenses/sync";
+        String route=row.optString("endpoint","/api/expenses/sync");
+        if (!"/api/entries/sync".equals(route) && !"/api/alerts/sync".equals(route) && !"/api/expenses/sync".equals(route)) {
+            row.put("error","Unrecognized sync action. Review this entry.");
+            return prefs.edit().putString(name,seal(name,row.toString())).commit() ? 2 : 0;
+        }
         HttpsURLConnection con=(HttpsURLConnection)new URL(MainActivity.ORIGIN+route).openConnection();
         try {
             con.setRequestMethod("POST");

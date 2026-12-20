@@ -344,11 +344,15 @@ function mobileRowToOp(row) {
       };
     }
   }
+  if (row.kind === 'move') {
+    return {...row, createdAt:new Date(row.queuedAt || Date.now()).toISOString()};
+  }
   return {
     kind: 'tx_add',
     id: row.id,
-    txKind: 'expense',
-    direction: 'out',
+    txKind: row.kind || 'expense',
+    direction: row.direction || 'out',
+    settleBill: row.settleBill === true,
     amountPaise: row.amountPaise,
     description: row.description,
     date: row.date,
@@ -366,29 +370,62 @@ function applyTxDelta(view, { amountPaise, direction, txKind, categoryId, date, 
     view.derived.bankBalancePaise += delta;
   }
   const c = categoryId ? view.categories.find(x => x.id === categoryId) : null;
-  if (c) {
-    if (period <= view.derived.period) {
-      c.balancePaise += delta;
-    } else if (view.derived.period === view.derived.currentPeriod && view.derived.safety) {
-      view.derived.safety.futureReservedPaise = (view.derived.safety.futureReservedPaise || 0) + delta;
-    }
-    if (period === view.derived.period) {
-      if (txKind === 'expense') {
-        const spentSign = revert ? (direction === 'in' ? -1 : 1) : (direction === 'out' ? 1 : -1);
-        view.derived.summary.grossSpentPaise = Math.max(0, (view.derived.summary.grossSpentPaise || 0) + spentSign * amountPaise);
-        view.derived.summary.spentByCategory[categoryId] = Math.max(0, (view.derived.summary.spentByCategory[categoryId] || 0) + spentSign * amountPaise);
-      }
-      const cm = view.derived.commitments?.find(i => i.categoryId === categoryId);
-      if (cm && ['expense', 'transfer'].includes(txKind)) {
-        const paySign = revert ? (direction === 'in' ? -1 : 1) : (direction === 'out' ? 1 : -1);
-        cm.paidPaise = Math.max(0, (cm.paidPaise || 0) + paySign * amountPaise);
-        cm.remainingPaise = settleBill ? 0 : Math.max(0, (cm.targetPaise || 0) - cm.paidPaise);
-        if (cm.remainingPaise === 0 && (cm.targetPaise > 0 || settleBill)) cm.status = 'done';
-        else if (cm.remainingPaise > 0 && cm.status === 'done') cm.status = 'pending';
-      }
-    }
-  } else if (view.derived.period === view.derived.currentPeriod || period <= view.derived.period) {
+  const unassignedReturn = direction === 'in' && c?.archived;
+  const current = view.derived.period === view.derived.currentPeriod;
+  const inView = current || period <= view.derived.period;
+  if (!inView) return;
+  if (c && !unassignedReturn) {
+    if (period <= view.derived.period) c.balancePaise += delta;
+    else if (view.derived.safety) view.derived.safety.futureReservedPaise = (view.derived.safety.futureReservedPaise || 0) + delta;
+  } else {
     view.derived.unallocatedPaise += delta;
+  }
+  if (c && txKind === 'transfer' && type(c) === 'saving') {
+    c.externalSavedPaise = (c.externalSavedPaise ?? c.openingSavedPaise ?? 0) - delta;
+  }
+  const outgoing = revert ? direction === 'in' : direction === 'out';
+  const signedAmount = revert ? -amountPaise : amountPaise;
+  if (txKind === 'transfer' && type(c || {}) === 'investment') {
+    const list = view.derived.investments || [];
+    const inv = list.find(i => i.categoryId === categoryId);
+    if (inv) {
+      inv[outgoing ? 'putInPaise' : 'tookOutPaise'] += signedAmount;
+      inv.netInvestedPaise = Math.max(0, inv.openingCostPaise + inv.putInPaise - inv.tookOutPaise);
+      inv.worthStale = inv.worthPaise != null;
+      inv.gainPaise = null;
+      const known = list.filter(i => i.gainPaise != null);
+      const valued = list.filter(i => i.worthPaise != null && !i.worthStale);
+      Object.assign(view.derived.investmentTotals, {
+        estimatedWorthPaise:list.reduce((n,i)=>n+(i.worthPaise ?? (i.historyComplete ? i.netInvestedPaise : 0)),0),
+        gainPaise:known.length ? known.reduce((n,i)=>n+i.gainPaise,0) : null,
+        valuedCount:valued.length, worthComplete:valued.length===list.length,
+        gainCount:known.length, gainComplete:known.length===list.length
+      });
+    }
+  }
+  const summary = view.derived.summary;
+  if (cycleOf(date || today(),view.settings) === view.derived.period) {
+    summary.transactionCount += revert ? -1 : 1;
+    if (txKind === 'income') summary.incomePaise += delta;
+    if (txKind === 'expense') {
+      summary[outgoing ? 'grossSpentPaise' : 'refundedPaise'] += signedAmount;
+      summary.spentPaise -= delta;
+      summary.spentByCategory[categoryId] = (summary.spentByCategory[categoryId] || 0) - delta;
+    }
+    if (txKind === 'transfer') {
+      summary.investedPaise -= delta;
+      summary[c && type(c) === 'loan' ? 'loanPaidPaise' : 'savedPaise'] -= delta;
+      summary.transferredByCategory[categoryId] = (summary.transferredByCategory[categoryId] || 0) - delta;
+    }
+  }
+  if (c && period === view.derived.period) {
+    const cm = view.derived.commitments?.find(i => i.categoryId === categoryId);
+    if (cm && type(c) !== 'saving' && (type(c) !== 'investment' || outgoing)) {
+      cm.paidPaise -= delta;
+      cm.remainingPaise = settleBill ? 0 : Math.max(0, cm.targetPaise - Math.max(0, cm.paidPaise));
+      if (!cm.remainingPaise && (cm.targetPaise > 0 || settleBill)) cm.status = 'done';
+      else if (cm.remainingPaise > 0) cm.status = cm.paidPaise > 0 ? 'partial' : 'due';
+    }
   }
   if (!skipTxRow && Array.isArray(view.transactions)) {
     view.transactions.unshift({
@@ -399,6 +436,8 @@ function applyTxDelta(view, { amountPaise, direction, txKind, categoryId, date, 
       amountPaise,
       direction,
       kind: txKind || 'expense',
+      unassignedReturn: Boolean(unassignedReturn),
+      externalSaving: Boolean(c && txKind==='transfer' && type(c)==='saving'),
       categoryId: categoryId || null,
       notes: notes || '',
       createdAt: createdAt || new Date().toISOString(),
@@ -464,6 +503,7 @@ function applyOptimisticOp(view, op) {
     return;
   }
   if (op.kind === 'move') {
+    if (op.period && op.period !== view.derived.period) return;
     const from = op.fromCategoryId ? view.categories.find(c => c.id === op.fromCategoryId) : null;
     const to = op.toCategoryId ? view.categories.find(c => c.id === op.toCategoryId) : null;
     if (from) from.balancePaise -= op.amountPaise;
@@ -476,7 +516,7 @@ function applyOptimisticOp(view, op) {
       toCategoryId: op.toCategoryId || null,
       amountPaise: op.amountPaise,
       note: op.note || '',
-      date: today(),
+      date: op.date || today(),
       budgetPeriod: op.period || view.derived.period,
       createdAt: op.createdAt || new Date().toISOString(),
       _pending: true
@@ -607,11 +647,11 @@ function applyOptimisticOp(view, op) {
   }
 }
 
-function collectActiveOps() {
+function collectActiveOps(base) {
   const ops = [];
-  const activeMobileIds = new Set();
+  const activeMobileIds = new Set(base.syncedEntryIds || []);
   for (const row of safeWaitingExpenses()) {
-    if (row.error) continue;
+    if (row.error || activeMobileIds.has(row.id)) continue;
     activeMobileIds.add(row.id);
     ops.push(mobileRowToOp(row));
   }
@@ -626,10 +666,29 @@ function collectActiveOps() {
 
 function projectState(base) {
   if (!base) return null;
-  const ops = collectActiveOps();
+  const ops = collectActiveOps(base);
   if (!ops.length) return base;
   const view = JSON.parse(JSON.stringify(base));
   for (const op of ops) applyOptimisticOp(view, op);
+  // Moving funded savings out of the bank must not count the same savings twice.
+  const {period, commitments} = view.derived;
+  const inCycle = row => (row.budgetPeriod || cycleOf(row.date,view.settings)) === period;
+  for (const cm of commitments || []) {
+    if (cm.type !== 'saving') continue;
+    const id = cm.categoryId;
+    const moves = view.moves.filter(m => (m.fromCategoryId === id || m.toCategoryId === id) && inCycle(m));
+    const transfers = view.transactions.filter(t => t.categoryId === id && inCycle(t));
+    if (![...moves,...transfers].some(row => row._pending)) continue;
+    const assigned = moves.reduce((n,m) => n + (m.toCategoryId === id ? 1 : -1)*m.amountPaise,cm.fundedPaise);
+    const saved = transfers.reduce((n,t) => n + (t.direction === 'out' ? 1 : -1)*t.amountPaise,0);
+    cm.paidPaise = Math.max(0,assigned,saved);
+    const c = view.categories.find(c => c.id === id);
+    const atGoal = c?.capPaise != null && c.balancePaise >= c.capPaise && cm.paidPaise < cm.targetPaise;
+    cm.remainingPaise = atGoal ? 0 : Math.max(0,cm.targetPaise - cm.paidPaise);
+    cm.extraPaise = Math.max(0,cm.paidPaise - cm.targetPaise);
+    cm.progress = cm.targetPaise ? Math.min(1,cm.paidPaise/cm.targetPaise) : 0;
+    cm.status = atGoal ? 'at-goal' : !cm.targetPaise ? 'no-target' : !cm.remainingPaise ? 'done' : cm.afterDivision ? 'not-in-division' : cm.paidPaise ? 'partial' : 'due';
+  }
   recalcSafety(view);
   return view;
 }
@@ -747,12 +806,12 @@ function openSyncStatus() {
 
   const mobileItems = s.mobileRows.map(r => {
     const isAlert = r.endpoint === '/api/alerts/sync';
-    const title = isAlert
+    const title = r.kind === 'move' ? `Move · ${money(r.amountPaise)}` : isAlert
       ? (r.label || `Alert ${r.action}`)
       : `${r.description} · ${money(r.amountPaise)}`;
     const sub = isAlert
       ? (r.detail || 'Bank alert update')
-      : `${r.date} · ${r.bucket || 'Expense'}`;
+      : [r.date, r.label, r.bucket || 'Expense', r.note].filter(Boolean).join(' · ');
     return `<div class="sync-item ${r.error ? 'is-error' : ''}">
       <div class="sync-item-main">
         <strong>${esc(title)}</strong>
@@ -933,12 +992,24 @@ function watchExpenses() {
   }
 }
 
-function saveExpense(body, c) {
+function saveMobileEntry(body, c) {
   if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise <= 0) throw new Error('Enter a positive amount.');
-  if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
   if (!body.date || body.date > today() || body.date < (app.data.settings.openingDate || '') || body.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
-  if (!c || c.archived || !['bill', 'spending'].includes(type(c))) throw new Error('Choose an active spending or bill bucket.');
-  const payload = { ...body, endpoint: '/api/expenses/sync', bucket: c.name, ledger: app.data.settings.createdAt };
+  const payload = {...body, endpoint:'/api/entries/sync', ledger:app.data.settings.createdAt};
+  if (body.kind === 'move') {
+    const name = id => cat(id)?.name || 'Unassigned';
+    payload.bucket = name(body.fromCategoryId) + ' → ' + name(body.toCategoryId);
+  } else {
+    if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
+    if (body.kind !== 'income') {
+      const allowed = body.kind === 'transfer' ? ['saving','investment','loan'] : ['bill','spending'];
+      if (!c || !allowed.includes(type(c)) || (c.archived && body.direction==='out')) throw new Error('Choose a compatible bucket.');
+      if (type(c)==='saving' && body.direction==='in' && body.amountPaise > (c.externalSavedPaise ?? c.openingSavedPaise ?? 0))
+        throw new Error('Withdrawal exceeds the savings held outside your bank.');
+    }
+    payload.label = {expense:'Expense',refund:'Refund',income:'Income',transfer:'Transfer',withdraw:'Withdrawal'}[txType(body)];
+    payload.bucket = c?.name || 'Unassigned';
+  }
   if (!mobileStore.enqueue(JSON.stringify(payload)))
     throw new Error('Not saved. Reconnect and refresh Khaata to enable offline storage.');
   close();
@@ -991,14 +1062,14 @@ function deviceGate(action) {
 async function api(path, { method = 'GET', body, period = app.period } = {}) {
   const sep = path.includes('?') ? '&' : '?';
   if (mobileStore && typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new Error('Offline. New expenses and bank alert reviews still work offline.');
+    throw new Error('Offline. You can record new transactions, move money and review alerts. Salary and other changes need internet.');
   }
   const beforeSync = mobileStore?.pending();
   const rev = serverState?.ledgerRevision || app.data?.ledgerRevision;
   const response = await fetch(`${path}${sep}period=${period}`, {
     method,
     headers: {
-      ...(mobileStore && path === '/api/state' ? { 'x-khaata-offline': '1' } : {}),
+      ...(mobileStore && path === '/api/state' ? { 'x-khaata-offline': '2' } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(method !== 'GET' && rev ? { 'if-match': JSON.stringify(rev) } : {})
     },
@@ -3666,10 +3737,8 @@ function openAlerts(tab = null, preserveScroll = false) {
   for (const form of $$('#modal-root [data-form="alert-confirm"]')) {
     updateAlertCard(form);
   }
-  if (prevScroll > 0) {
-    const bodyEl = $('#modal-root .modal-body');
-    if (bodyEl) bodyEl.scrollTop = prevScroll;
-  }
+  const bodyEl = $('#modal-root .modal-body');
+  if (bodyEl) bodyEl.scrollTop = prevScroll;
 }
 
 let phonePePreview = null;
@@ -4622,8 +4691,11 @@ document.addEventListener('submit', async event => {
       }
       if (body.salaryPeriod && Date.parse(cycleStart(body.salaryPeriod, app.data.settings)) - Date.parse(body.date) > 14 * 86400000 &&
           !confirm('This is more than two weeks early. Start another salary cycle on ' + shortDate(body.date) + '?')) return;
-      if (mobileStore && !f.dataset.id && !body.adjustmentId && data.get('txType')==='expense') {
-        saveExpense(body,c);
+      if (mobileStore && !f.dataset.id && !body.adjustmentId && !(mapping.kind==='income' && data.has('salary'))) {
+        saveMobileEntry(body,c);
+        if (data.get('txType')==='withdraw' && c && !c.archived && app.period===currentMonth() && cat(c.id)?.balancePaise>0) {
+          openMove(undefined,c.id,Math.min(body.amountPaise,cat(c.id).balancePaise));
+        }
         return;
       }
       const canOptimisticTx = !f.dataset.id && !body.adjustmentId && !body.salaryPeriod &&
@@ -4634,8 +4706,8 @@ document.addEventListener('submit', async event => {
         if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
         if (!body.date || body.date > today() || body.date < (app.data.settings.openingDate || '') || body.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
         if (!c || c.archived) throw new Error('Choose an active bucket.');
-        if (mapping.kind === 'expense' && !['bill', 'loan', 'spending'].includes(type(c))) throw new Error('Choose a spending, bill or loan bucket.');
-        if (mapping.kind === 'transfer' && !['saving', 'investment'].includes(type(c))) throw new Error('Choose a savings or investment bucket.');
+        if (mapping.kind === 'expense' && !['bill', 'spending'].includes(type(c))) throw new Error('Choose a spending or bill bucket.');
+        if (mapping.kind === 'transfer' && !['saving', 'investment', 'loan'].includes(type(c))) throw new Error('Choose a loan, savings or investment bucket.');
         close();
         const opItem = enqueueWebOp({
           label: `${body.description.trim()} · ${money(body.amountPaise)}`,
@@ -4734,6 +4806,10 @@ document.addEventListener('submit', async event => {
       if (!Number.isSafeInteger(moveBody.amountPaise) || moveBody.amountPaise <= 0) throw new Error('Enter a positive amount.');
       const avail = moveBody.fromCategoryId ? (cat(moveBody.fromCategoryId)?.balancePaise || 0) : app.data.derived.unallocatedPaise;
       if (moveBody.amountPaise > avail) throw new Error('Not enough money in the source bucket.');
+      if (mobileStore && app.period === currentMonth()) {
+        saveMobileEntry({...moveBody, kind:'move', date:today()});
+        return;
+      }
       const canOptimisticMove = app.period === currentMonth() &&
         !(mobileStore && (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)));
       if (canOptimisticMove) {

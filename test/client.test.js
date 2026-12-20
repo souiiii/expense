@@ -3,13 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createState} from '../lib/seed.js';
-import {clientState} from '../lib/domain.js';
+import {clientState, addTransaction, moveBetweenEnvelopes} from '../lib/domain.js';
 import {readFileSync} from 'node:fs';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/, '').replace(/init\(\);\s*$/,'');
-function client(payload){
+function client(payload, mobileStore){
  const nodes={'#modal-root':{innerHTML:''}};
- const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
+ const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{KhaataExpenses:mobileStore,addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
  vm.runInContext(source,context);
  return context;
 }
@@ -119,4 +119,46 @@ test('plan save accepts exactly 100% and rejects a missing hundredth',()=>{
  assert.equal(submit.disabled,false);
  vm.runInContext("app.data.categories.find(c=>c.kind==='flex').percent-=0.01;updatePlanTotal()",context);
  assert.equal(submit.disabled,true);
+});
+
+test('offline Android previews match posted entries and skip rejected or acknowledged rows',()=>{
+ const rows=[];
+ const context=client({}, {pending:()=>JSON.stringify(rows)});
+ const state=createState({onboarded:true,openingBalancePaise:10000000});
+ const base=context.base=clientState(state);
+ vm.runInContext('app.data=serverState=base',context);
+ const date=vm.runInContext('today()',context);
+ const period=base.derived.currentPeriod;
+ const entry=(kind,direction,categoryId,amountPaise)=>{
+   const row={id:String(rows.length),kind,direction,categoryId,amountPaise,date,description:'Test',budgetPeriod:period};
+   rows.push(row);
+   addTransaction(state,row);
+ };
+ entry('income','in',null,80000);
+ entry('expense','in','groceries',1500);
+ entry('transfer','out','loan',5000);
+ entry('transfer','out','invest',6000);
+ entry('transfer','in','invest',2000);
+ entry('transfer','out','emergency',7000);
+ entry('transfer','in','emergency',1000);
+ const move={kind:'move',id:'move',fromCategoryId:null,toCategoryId:'emergency',amountPaise:5000,date,period};
+ rows.push(move,{...move,id:'failed',error:'Rejected'});
+ moveBetweenEnvelopes(state,move);
+ const expected=clientState(state);
+ const view=vm.runInContext('projectState(base)',context);
+ assert.equal(view.transactions.length,7);
+ assert.equal(view.moves.length,1);
+ assert.equal(view.derived.bankBalancePaise,expected.derived.bankBalancePaise);
+ assert.equal(view.derived.unallocatedPaise,expected.derived.unallocatedPaise);
+ for(const key of ['incomePaise','refundedPaise','spentPaise','loanPaidPaise','savedPaise'])
+   assert.equal(view.derived.summary[key],expected.derived.summary[key],key);
+ for(const c of expected.categories){
+   const projected=view.categories.find(i=>i.id===c.id);
+   assert.equal(projected.balancePaise,c.balancePaise,c.name);
+   assert.equal(projected.externalSavedPaise,c.externalSavedPaise,c.name);
+ }
+ for(const c of expected.derived.commitments)
+   assert.equal(view.derived.commitments.find(i=>i.categoryId===c.categoryId).paidPaise,c.paidPaise,c.categoryId);
+ context.confirmed={...expected,syncedEntryIds:rows.filter(r=>!r.error).map(r=>r.id)};
+ assert.equal(vm.runInContext('projectState(confirmed)',context),context.confirmed);
 });

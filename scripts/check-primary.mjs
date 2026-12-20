@@ -144,6 +144,57 @@ try {
   const stateAfterSync = await (await call('state')).json();
   assert.equal(stateAfterSync.state.alertActionReceipts, undefined);
   assert.equal(stateAfterSync.state.expenseReceipts, undefined);
+  // v2 manual queue. A v1 ticket cannot be used to move money or post income.
+  const mobile = await (await call('state',undefined,{'x-khaata-offline':'2'})).json();
+  const v2 = {'x-expense-ticket':mobile.expenseTicket};
+  assert.notEqual(mobile.expenseTicket,ticket);
+  const entry = changes => ({...offline, id:randomUUID(), ...changes});
+  const post = row => call('entries/sync',row,v2);
+  const income = entry({description:'Bonus',kind:'income',direction:'in',categoryId:null});
+  assert.equal((await call('entries/sync',income,scoped)).status,401);
+  assert.equal((await call('expenses/sync',income,v2)).status,400);
+  assert.equal((await call('expenses/sync',offline,v2)).status,200);
+  const {currentPeriod}=mobile.state.derived;
+  const move = entry({kind:'move',period:currentPeriod,fromCategoryId:null,toCategoryId:'transport',note:'Taxi'});
+  const postTwice = async row => {
+    const oldWrites=writes;
+    const res=await post(row);
+    assert.equal(res.status,200,await res.text());
+    assert.deepEqual(await (await post(row)).json(),{saved:row.id});
+    assert.equal(writes,oldWrites+1);
+  };
+  for (const invalid of [{salaryPeriod:currentPeriod},{startsCycle:true},{adjustmentId:'a'},{direction:'out'},{kind:'adjustment'}]) {
+    assert.equal((await post({...income,...invalid})).status,400);
+  }
+  const startingBank=mobile.state.derived.bankBalancePaise;
+  const beforeTx=state.transactions.length;
+  await postTwice(income);
+  assert.equal(state.transactions.at(-1).startsCycle,undefined);
+  assert.equal((await post({...income,kind:'transfer',categoryId:'invest'})).status,409);
+  await postTwice(entry({direction:'in'})); // refund
+  for (const categoryId of ['emergency','invest','loan']) {
+    await postTwice(entry({kind:'transfer',categoryId,settleBill:categoryId==='loan'}));
+  }
+  assert.equal(state.billOverrides.find(b=>b.categoryId==='loan').settled,true);
+  await postTwice(entry({kind:'transfer',categoryId:'emergency',direction:'in'}));
+  assert.equal((await post(entry({kind:'transfer',categoryId:'emergency',direction:'in'}))).status,400);
+  await postTwice(entry({kind:'transfer',categoryId:'invest',direction:'in'}));
+  assert.equal(state.transactions.length,beforeTx+7);
+  assert.equal((await post(entry({kind:'transfer',categoryId:'groceries'}))).status,400);
+  const bankBeforeMove=(await (await call('state')).json()).state.derived.bankBalancePaise;
+  assert.equal(bankBeforeMove,startingBank+income.amountPaise);
+  await postTwice(move);
+  const subsequent={...move,id:randomUUID(),fromCategoryId:'transport',toCategoryId:'fun'};
+  await postTwice(subsequent);
+  const moves=state.moves.length;
+  assert.equal((await post({...subsequent,id:randomUUID()})).status,400);
+  assert.equal((await post({...move,id:randomUUID(),period:'2001-01'})).status,400);
+  assert.equal((await post({...move,toCategoryId:'fun'})).status,409);
+  assert.equal(state.moves.length,moves);
+  const afterMove=(await (await call('state')).json()).state;
+  assert.equal(afterMove.derived.bankBalancePaise,bankBeforeMove);
+  assert.ok(afterMove.syncedEntryIds.includes(move.id));
+  console.log('Passed offline transfers, income, refunds, withdrawals, moves, distinct scopes and replay protection.');
   console.log('Passed expense & alert sync replay, collisions, online-only guards, cross-device conflicts, stale revisions and restricted background access.');
   console.log('Passed primary storage, login, export, stale writes, failure handling, logout and bank alerts.');
 } finally {

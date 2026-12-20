@@ -286,7 +286,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         // Identify every subresource request to the ngrok development domain.
-        s.setUserAgentString("KhaataAndroid/1.7");
+        s.setUserAgentString("KhaataAndroid/1.8");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         expenses = new ExpenseStore(this, this::notifySyncUpdated);
         alerts = new AlertStore(this, this);
@@ -814,7 +814,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
     private void back() {
         if (!unlocked || failure.getVisibility() == View.VISIBLE) { finish(); return; }
         web.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(d){d.close();return true;}"
-            + "const b=document.querySelector('#modal-root [data-action=close]');if(b){b.click();return true;}return false;})()",
+            + "const b=document.querySelector('#modal-root .modal-backdrop:not(.is-closing) [data-action=close]');if(b){b.click();return true;}return false;})()",
             handled -> {
                 if (!"true".equals(handled) && !isDestroyed()) {
                     if (web.canGoBack()) web.goBack(); else moveTaskToBack(true);
