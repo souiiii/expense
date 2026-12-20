@@ -33,6 +33,7 @@ public final class AlertStore {
     private final Context context;
     private final SharedPreferences prefs;
     private final Host host;
+    private String sharedPdfBase64;
 
     AlertStore(Context c, Host host) {
         this.context = c.getApplicationContext();
@@ -97,11 +98,24 @@ public final class AlertStore {
     }
 
     void clearOnLogout() {
+        synchronized (this) {
+            sharedPdfBase64 = null;
+        }
         SharedPreferences.Editor edit = prefs.edit()
             .putBoolean("enabled", false)
             .remove("alert_token")
             .remove("last_error");
         edit.commit();
+    }
+
+    synchronized void setSharedPdfBase64(String b64) {
+        sharedPdfBase64 = b64;
+    }
+
+    @JavascriptInterface public synchronized String consumeSharedPdf() {
+        String out = sharedPdfBase64;
+        sharedPdfBase64 = null;
+        return out == null ? "" : out;
     }
 
     boolean enqueue(JSONObject payload) {

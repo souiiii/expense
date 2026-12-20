@@ -91,6 +91,7 @@ try {
   x=>{x.categories.find(c=>c.id==='invest').valuations[0].valuePaise=-1;},
   x=>{x.categories.find(c=>c.id===insurance.id).frequency='weekly';},
   x=>{x.transactions.find(t=>t.unassignedReturn).direction='out';},
+  x=>{x.alertActionReceipts={bad:'not-a-sha256'};},
  ]){
   const bad=structuredClone(upgraded);corrupt(bad);assert.equal((await request('/api/restore',bad)).status,400);
  }
@@ -108,6 +109,28 @@ try {
  for(const view of ['dashboard','plan','transactions','wealth','settings']){
   vm.runInContext(`app.view=${JSON.stringify(view)};render()`,context);assert.ok(nodes['#app'].innerHTML.includes('Khaata'));
  }
+ assert.ok(nodes['#app'].innerHTML.includes('sync-pill'));
+ vm.runInContext("openSyncStatus()",context);
+ assert.ok(nodes['#modal-root'].innerHTML.includes('Sync status'));
+ // Verify pure optimistic projection + safety recomputation without mutating serverState.
+ const projCheck = vm.runInContext(`(() => {
+   const baseBank = serverState.derived.bankBalancePaise;
+   const baseSafe = serverState.derived.safety.safeToSpendPaise;
+   const g = serverState.categories.find(c => c.id === 'groceries');
+   const baseGroc = g.balancePaise;
+   const opItem = { id: 'test1', label: 'Test', status: 'queued', op: { kind: 'tx_add', id: 'test1', txKind: 'expense', direction: 'out', amountPaise: 5000, description: 'Milk', date: today(), categoryId: 'groceries' } };
+   webOutbox.push(opItem);
+   const v1 = projectState(serverState);
+   const okAdd = v1.derived.bankBalancePaise === baseBank - 5000 && v1.categories.find(c => c.id === 'groceries').balancePaise === baseGroc - 5000 && v1.derived.safety.safeToSpendPaise === Math.max(0, baseSafe - 5000);
+   const opDel = { id: 'test2', label: 'Del', status: 'queued', op: { kind: 'tx_delete', txId: 'pending_test1' } };
+   webOutbox.push(opDel);
+   const v2 = projectState(serverState);
+   const okDel = v2.derived.bankBalancePaise === baseBank && v2.categories.find(c => c.id === 'groceries').balancePaise === baseGroc && v2.derived.safety.safeToSpendPaise === baseSafe;
+   webOutbox.length = 0;
+   const unmutated = serverState.derived.bankBalancePaise === baseBank && serverState.categories.find(c => c.id === 'groceries').balancePaise === baseGroc;
+   return { okAdd, okDel, unmutated };
+ })()`, context);
+ assert.deepEqual({...projCheck}, { okAdd: true, okDel: true, unmutated: true });
  vm.runInContext("openTransaction();openFunding();openReconcile();openAlerts();openPhonePeImport();openWorth('invest');openBucketType();openQuickAddBucket('investment');help()",context);
  assert.ok(nodes['#modal-root'].innerHTML.includes('How Khaata works'));
  // End-to-end pending bank alert ingestion, confirm, undo, dismiss and restore checks.

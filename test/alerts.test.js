@@ -14,12 +14,14 @@ import {
 } from '../lib/domain.js';
 import {
   confirmAlert,
+  confirmReadyAlerts,
   deriveAlerts,
   dismissAlert,
   ingestAlert,
   parseCbiSms,
   pruneAlerts,
   undoAlert,
+  undoAlertBatch,
   validateAlertsState,
 } from '../lib/alerts.js';
 import { salaryPeriodFor } from '../public/schedule.js';
@@ -458,4 +460,40 @@ test('learns specific merchant rules without learning generic UPI debit and hand
   const pendingSp2 = view.pending.find((a) => a.id === specific2.id);
   assert.equal(pendingSp2.suggestedCategoryId, null);
   assert.doesNotThrow(() => validateAlertsState(s));
+});
+
+test('confirmReadyAlerts confirms only categorized non-duplicate alerts and undoAlertBatch reverts atomically', () => {
+  const s = readyState();
+  const today = todayString();
+  const bankBefore = computeBankBalance(s);
+
+  // Manual ₹200 entry today — should block matching alert from bulk confirm!
+  addTransaction(s, {
+    date: today,
+    kind: 'expense',
+    direction: 'out',
+    categoryId: 'fun',
+    amountPaise: 20000,
+    description: 'Swiggy manual',
+  });
+  const bankAfterManual = computeBankBalance(s);
+
+  const zomato = ingestAlert(s, { amount: 250, direction: 'out', description: 'Paid to ZOMATO', date: today, externalId: 'b1' });
+  const blinkit = ingestAlert(s, { amount: 180, direction: 'out', description: 'Paid to Blinkit', date: today, externalId: 'b2' });
+  const manualDup = ingestAlert(s, { amount: 200, direction: 'out', description: 'Paid to Swiggy', date: today, externalId: 'b3' });
+  const unknown = ingestAlert(s, { amount: 90, direction: 'out', description: 'Paid to Farzan', date: today, externalId: 'b4' });
+
+  const batch = confirmReadyAlerts(s, [zomato.id, blinkit.id, manualDup.id, unknown.id]);
+  assert.equal(batch.count, 2);
+  assert.deepEqual(batch.confirmedIds, [zomato.id, blinkit.id]);
+  assert.equal(computeBankBalance(s), bankAfterManual - 43000);
+  // Duplicate and unknown stayed safely in Pending
+  assert.equal(deriveAlerts(s).pendingCount, 2);
+
+  // Undo the entire batch atomically
+  const undone = undoAlertBatch(s, batch.confirmedIds);
+  assert.equal(undone.undoneCount, 2);
+  assert.equal(computeBankBalance(s), bankAfterManual);
+  assert.equal(deriveAlerts(s).pendingCount, 4);
+  assert.equal(bankAfterManual, bankBefore - 20000);
 });

@@ -23,10 +23,16 @@ public final class ExpenseStore {
     private static final String ALIAS = "KhaataOfflineV1";
     private final Context context;
     private final SharedPreferences prefs;
+    private final Runnable onSyncUpdated;
 
     ExpenseStore(Context c) {
+        this(c, null);
+    }
+
+    ExpenseStore(Context c, Runnable onSyncUpdated) {
         context=c.getApplicationContext();
         prefs=context.getSharedPreferences("offline-v1",Context.MODE_PRIVATE);
+        this.onSyncUpdated=onSyncUpdated;
     }
 
     // Separate from the user-authenticated sign-in key. Background jobs can
@@ -113,6 +119,7 @@ public final class ExpenseStore {
         worker.execute(this::drain);
     }
     boolean drain() {
+        boolean changed = false;
         try {
             JSONArray rows=new JSONArray(pending());
             List<JSONObject> ordered=new ArrayList<>();
@@ -121,13 +128,21 @@ public final class ExpenseStore {
             for(JSONObject row:ordered) {
                 String name="q-"+row.getString("id");
                 if (row.has("error") || !prefs.contains(name)) continue;
-                if (!send(row,name)) return true;
+                int outcome=send(row,name);
+                if (outcome==1) { changed=true; continue; }
+                if (outcome==2) { changed=true; continue; }
+                return true;
             }
             return false;
         } catch(Exception e) { return true; }
+        finally {
+            if (changed && onSyncUpdated != null) onSyncUpdated.run();
+        }
     }
-    private boolean send(JSONObject row,String name) throws Exception {
-        HttpsURLConnection con=(HttpsURLConnection)new URL(MainActivity.ORIGIN+"/api/expenses/sync").openConnection();
+    // Returns: 1=synced & removed, 2=rejected with user-visible error, 0=transient retry later
+    private int send(JSONObject row,String name) throws Exception {
+        String route="/api/alerts/sync".equals(row.optString("endpoint")) ? "/api/alerts/sync" : "/api/expenses/sync";
+        HttpsURLConnection con=(HttpsURLConnection)new URL(MainActivity.ORIGIN+route).openConnection();
         try {
             con.setRequestMethod("POST");
             con.setDoOutput(true);
@@ -139,18 +154,23 @@ public final class ExpenseStore {
             con.setRequestProperty("X-Expense-Ticket",read("ticket"));
             try(OutputStream out=con.getOutputStream()){out.write(row.toString().getBytes(StandardCharsets.UTF_8));}
             int status=con.getResponseCode();
-            if(status!=200 && status!=400 && status!=409) return false;
+            if(status!=200 && status!=400 && status!=409) return 0;
+            String ct=String.valueOf(con.getContentType()).toLowerCase(Locale.ROOT);
+            if (!ct.startsWith("application/json")) return 0;
+            StringBuilder resp=new StringBuilder();
             try(BufferedReader in=new BufferedReader(new InputStreamReader(status==200 ? con.getInputStream():con.getErrorStream(),StandardCharsets.UTF_8))) {
-                JSONObject result=new JSONObject(in.readLine());
-                if (status==200 && row.getString("id").equals(result.optString("saved"))) {
-                    return prefs.edit().remove(name).commit();
-                }
-                if ((status==400 || "ID_REUSED".equals(result.optString("code"))) && result.has("error")) {
-                    row.put("error",result.getString("error"));
-                    return prefs.edit().putString(name,seal(name,row.toString())).commit();
-                }
-                return false;
+                String line;
+                while((line=in.readLine())!=null) resp.append(line);
             }
+            JSONObject result=new JSONObject(resp.toString());
+            if (status==200 && row.getString("id").equals(result.optString("saved"))) {
+                return prefs.edit().remove(name).commit() ? 1 : 0;
+            }
+            if ((status==400 || "ID_REUSED".equals(result.optString("code"))) && result.has("error")) {
+                row.put("error",result.getString("error"));
+                return prefs.edit().putString(name,seal(name,row.toString())).commit() ? 2 : 0;
+            }
+            return 0;
         } finally { con.disconnect(); }
     }
 }

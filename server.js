@@ -14,6 +14,7 @@ import { createState, createDemoState, fitDefaultsToIncome } from './lib/seed.js
 import {
   commitAlertBatch,
   confirmAlert,
+  confirmReadyAlerts,
   deriveAlerts,
   dismissAlert,
   ignoredAlertReason,
@@ -21,6 +22,7 @@ import {
   parseCbiSms,
   previewStatementImport,
   undoAlert,
+  undoAlertBatch,
   validateAlertsState,
 } from './lib/alerts.js';
 import { parsePhonePePdf } from './lib/phonepe.js';
@@ -164,6 +166,9 @@ function validateImportedState(data) {
   if (data.expenseReceipts != null && (typeof data.expenseReceipts !== 'object' || Array.isArray(data.expenseReceipts) ||
       Object.values(data.expenseReceipts).some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))))
     throw new AppError('INVALID_BACKUP','Invalid mobile sync history.');
+  if (data.alertActionReceipts != null && (typeof data.alertActionReceipts !== 'object' || Array.isArray(data.alertActionReceipts) ||
+      Object.values(data.alertActionReceipts).some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))))
+    throw new AppError('INVALID_BACKUP','Invalid alert sync history.');
   const settings = data.settings;
   // These are computed for the browser and must never override the ledger.
   delete settings.salaryStarts;
@@ -367,6 +372,7 @@ function stateResponse(store, extra = {}, period = budgetPeriodOf(store.get())) 
   const state = clientState(raw, period);
   state.derived.alerts = deriveAlerts(raw);
   delete state.expenseReceipts;
+  delete state.alertActionReceipts;
   delete state.pendingAlerts;
   delete state.alertSeenIds;
   delete state.alertRules;
@@ -476,11 +482,101 @@ async function syncExpense(store, body, res) {
   return sendJson(res,200,{saved:id});
 }
 
+async function syncAlertAction(store, body, res) {
+  const { id, ledger, action, alertId, alertIds, payload = {} } = body || {};
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))
+    throw new AppError('INVALID_INPUT', 'Invalid sync ID.');
+  if (!['confirm', 'dismiss', 'undo', 'confirm-ready', 'undo-batch'].includes(action))
+    throw new AppError('INVALID_INPUT', 'Unknown alert sync action.');
+  const state = structuredClone(store.get());
+  if (ledger !== state.settings.createdAt)
+    throw new AppError('LEDGER_CHANGED', 'Ledger changed. Review this pending action.', 400);
+  const digest = createHash('sha256')
+    .update(JSON.stringify([action, alertId ?? null, alertIds ?? null, payload]))
+    .digest('hex');
+  const previous = state.alertActionReceipts?.[id];
+  if (previous) {
+    if (previous !== digest) throw new AppError('ID_REUSED', 'Sync ID already used for another action.', 409);
+    return sendJson(res, 200, { saved: id });
+  }
+
+  let mutated = false;
+  if (action === 'confirm') {
+    if (typeof alertId !== 'string' || !alertId) throw new AppError('INVALID_INPUT', 'Alert ID is required.');
+    if (payload?.salaryPeriod != null || payload?.reverseTransactionId) {
+      throw new AppError('ONLINE_REQUIRED', 'Salary cycles and payment reversals require an online connection.', 400);
+    }
+    const existing = state.pendingAlerts?.find((a) => a.id === alertId);
+    if (!existing) throw new AppError('NOT_FOUND', 'Bank alert no longer exists.', 400);
+    if (existing.status !== 'pending') {
+      throw new AppError('ALREADY_REVIEWED', 'This alert was already reviewed on another device.', 400);
+    }
+    const safePayload = { ...payload };
+    // A delayed unchecked bill must never reopen a bill settled on another device.
+    if (safePayload.settleBill !== true) delete safePayload.settleBill;
+    confirmAlert(state, alertId, safePayload);
+    mutated = true;
+  } else if (action === 'dismiss') {
+    if (typeof alertId !== 'string' || !alertId) throw new AppError('INVALID_INPUT', 'Alert ID is required.');
+    const existing = state.pendingAlerts?.find((a) => a.id === alertId);
+    if (existing && existing.status === 'confirmed') {
+      throw new AppError('ALREADY_REVIEWED', 'This alert was already confirmed on another device.', 400);
+    }
+    if (existing && existing.status === 'pending') {
+      dismissAlert(state, alertId, { reason: payload?.reason || '' });
+      mutated = true;
+    }
+  } else if (action === 'undo') {
+    if (typeof alertId !== 'string' || !alertId) throw new AppError('INVALID_INPUT', 'Alert ID is required.');
+    const existing = state.pendingAlerts?.find((a) => a.id === alertId);
+    if (existing && existing.status !== 'pending') {
+      const tx = existing.transactionId && state.transactions.find((t) => t.id === existing.transactionId);
+      if (tx?.startsCycle) {
+        throw new AppError('ONLINE_REQUIRED', 'Undoing a salary cycle start requires an online connection.', 400);
+      }
+      undoAlert(state, alertId);
+      mutated = true;
+    }
+  } else if (action === 'confirm-ready') {
+    if (!Array.isArray(alertIds) || alertIds.length === 0) {
+      throw new AppError('INVALID_INPUT', 'Alert IDs are required.');
+    }
+    const pendingMatch = (state.pendingAlerts || []).some((a) => a.status === 'pending' && alertIds.includes(a.id));
+    if (pendingMatch) {
+      confirmReadyAlerts(state, alertIds);
+      mutated = true;
+    }
+  } else if (action === 'undo-batch') {
+    if (!Array.isArray(alertIds) || alertIds.length === 0) {
+      throw new AppError('INVALID_INPUT', 'Alert IDs are required.');
+    }
+    const reviewed = (state.pendingAlerts || []).filter((a) => a.status !== 'pending' && alertIds.includes(a.id));
+    if (reviewed.some((a) => a.transactionId && state.transactions.find((t) => t.id === a.transactionId)?.startsCycle)) {
+      throw new AppError('ONLINE_REQUIRED', 'Undoing a salary cycle start requires an online connection.', 400);
+    }
+    if (reviewed.length > 0) {
+      undoAlertBatch(state, alertIds);
+      mutated = true;
+    }
+  }
+
+  state.alertActionReceipts ??= {};
+  state.alertActionReceipts[id] = digest;
+  const keys = Object.keys(state.alertActionReceipts);
+  if (keys.length > 500) {
+    for (const stale of keys.slice(0, keys.length - 500)) delete state.alertActionReceipts[stale];
+  }
+  if (mutated || !previous) await store.set(state);
+  return sendJson(res, 200, { saved: id });
+}
+
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
   const previewImport = req.method === 'POST' && pathname === '/api/alerts/import/phonepe/preview';
   const writing = req.method !== 'GET' && !previewImport;
-  const sync = req.method === 'POST' && pathname === '/api/expenses/sync';
+  const syncExpenseRoute = req.method === 'POST' && pathname === '/api/expenses/sync';
+  const syncAlertRoute = req.method === 'POST' && pathname === '/api/alerts/sync';
+  const sync = syncExpenseRoute || syncAlertRoute;
   if (sync && (!access || !/^[a-f0-9]{64}$/.test(req.headers['x-expense-ticket'] || '')))
     throw new AppError('UNAUTHORIZED','Expense authorization required.',401);
   const ingest = req.method === 'POST' && pathname === '/api/ingest';
@@ -513,7 +609,9 @@ async function handleApi(req, res, url) {
     const ticket = expenseTicket(store.get());
     if (!ticket || !timingSafeEqual(Buffer.from(ticket),Buffer.from(req.headers['x-expense-ticket'])))
       throw new AppError('UNAUTHORIZED','Reopen Khaata to authorize sync.',401);
-    return syncExpense(store,await readJson(req),res);
+    return syncAlertRoute
+      ? syncAlertAction(store, await readJson(req), res)
+      : syncExpense(store, await readJson(req), res);
   }
   const selectedPeriod = url.searchParams.get('period') || budgetPeriodOf(store.get());
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedPeriod)) throw new AppError('INVALID_PERIOD', 'Choose a valid month.');
@@ -757,6 +855,22 @@ async function handleApi(req, res, url) {
       id: result.id ?? null,
       status: result.status ?? null,
     } }));
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alerts/confirm-ready') {
+    const body = await readJson(req);
+    const state = structuredClone(store.get());
+    const result = confirmReadyAlerts(state, body.alertIds);
+    await store.set(state);
+    return sendJson(res, 200, reply({ confirmedIds: result.confirmedIds, count: result.count }));
+  }
+
+  if (req.method === 'POST' && pathname === '/api/alerts/undo-batch') {
+    const body = await readJson(req);
+    const state = structuredClone(store.get());
+    const result = undoAlertBatch(state, body.alertIds);
+    await store.set(state);
+    return sendJson(res, 200, result.startsCycle ? stateResponse(store, result) : reply(result));
   }
 
   const alertConfirmMatch = pathname.match(/^\/api\/alerts\/([^/]+)\/confirm$/);

@@ -9,6 +9,7 @@ const app = {
   dirty: false,
   search: '',
   filter: 'all',
+  bucketFilter: 'all',
   showCommitments: false,
   typeFilter: 'all'
 };
@@ -100,7 +101,8 @@ const icons = {
   shield: '<path d="m12 3 8 3v6q0 6-8 9-8-3-8-9V6zM9 12l2 2 4-4"/>',
   in: '<path d="M5 19 19 5M5 6v13h13"/>',
   trend: '<path d="m2 17 7-7 4 4 8-9M14 5h7v7"/>',
-  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>'
 };
 const icon = (key, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${icons[key]}</svg>`;
@@ -241,76 +243,743 @@ if (typeof window !== 'undefined') {
     if (app.view === 'settings' && !app.modal && !app.dirty) render();
     void checkLedger();
   };
+  window.__khaataSharedPdf = () => {
+    void checkSharedPdf();
+  };
 }
-let offlineView = false, queueVersion = mobileStore?.pending() || '', refreshNeeded = false, cacheFailed = false;
-function waitingExpenses() {
-  const raw = mobileStore.pending();
-  if (!raw) throw new Error('Can’t read saved expenses. Keep this app installed and retry.');
-  return JSON.parse(raw).sort((a,b) => a.queuedAt - b.queuedAt);
-}
-function showSync() {
-  if (!mobileStore || !app.data) return;
-  const main = $('.main');
-  if (!main) return;
-  let status = $('#expense-sync');
-  if (!status) {
-    status = document.createElement('button');
-    status.id='expense-sync';
-    status.className='btn ghost wide';
-    status.dataset.action='expense-sync';
-    status.style.cssText='height:auto;white-space:normal;margin:12px 0;line-height:1.5';
-    main.prepend(status);
+
+let consumingSharedPdf = false;
+async function checkSharedPdf() {
+  if (!mobileAlerts || !app.data || consumingSharedPdf || app.busy) return;
+  if (typeof mobileAlerts.consumeSharedPdf !== 'function') return;
+  const b64 = mobileAlerts.consumeSharedPdf();
+  if (!b64) return;
+  consumingSharedPdf = true;
+  app.busy = true;
+  try {
+    toast('Reading shared PhonePe statement…');
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    await uploadPhonePePdf(blob);
+  } catch (error) {
+    toast(error.message || 'Could not read shared PDF.', true);
+  } finally {
+    consumingSharedPdf = false;
+    app.busy = false;
   }
-  let rows;
-  try { rows = waitingExpenses(); } catch (error) {
-    status.hidden=false;
-    status.textContent=error.message;
+}
+let serverState = null;
+let offlineView = false;
+let queueVersion = mobileStore?.pending() || '';
+let refreshNeeded = false;
+let cacheFailed = false;
+let webOutbox = [];
+let webOutboxDrainPromise = null;
+let mobilePrevRows = [];
+let recentlySyncedMobileOps = [];
+let lastSyncedAt = 0;
+
+if (typeof window !== 'undefined') {
+  window.__khaataSyncUpdated = () => {
+    lastActivity = Date.now();
+    watchExpenses();
+  };
+}
+
+function waitingExpenses() {
+  if (!mobileStore) return [];
+  const raw = mobileStore.pending();
+  if (!raw) throw new Error('Can’t read saved changes. Keep this app installed and retry.');
+  return JSON.parse(raw).sort((a, b) => a.queuedAt - b.queuedAt);
+}
+
+function safeWaitingExpenses() {
+  try { return waitingExpenses(); } catch { return []; }
+}
+
+function mobileRowToOp(row) {
+  if (row.endpoint === '/api/alerts/sync') {
+    if (row.action === 'confirm') {
+      return {
+        kind: 'alert_confirm',
+        id: row.id,
+        alertId: row.alertId,
+        payload: row.payload || {},
+        createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+      };
+    }
+    if (row.action === 'dismiss') {
+      return {
+        kind: 'alert_dismiss',
+        id: row.id,
+        alertId: row.alertId,
+        reason: row.payload?.reason || '',
+        createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+      };
+    }
+    if (row.action === 'undo') {
+      return {
+        kind: 'alert_undo',
+        id: row.id,
+        alertId: row.alertId,
+        createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+      };
+    }
+    if (row.action === 'confirm-ready') {
+      return {
+        kind: 'alert_confirm_ready',
+        id: row.id,
+        alertIds: row.alertIds || [],
+        createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+      };
+    }
+    if (row.action === 'undo-batch') {
+      return {
+        kind: 'alert_undo_batch',
+        id: row.id,
+        alertIds: row.alertIds || [],
+        createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+      };
+    }
+  }
+  return {
+    kind: 'tx_add',
+    id: row.id,
+    txKind: 'expense',
+    direction: 'out',
+    amountPaise: row.amountPaise,
+    description: row.description,
+    date: row.date,
+    budgetPeriod: row.budgetPeriod,
+    categoryId: row.categoryId,
+    notes: row.notes || '',
+    createdAt: new Date(row.queuedAt || Date.now()).toISOString()
+  };
+}
+
+function applyTxDelta(view, { amountPaise, direction, txKind, categoryId, date, budgetPeriod, description, notes, id, createdAt, settleBill = false, skipTxRow = false, revert = false }) {
+  const delta = direction === 'in' ? amountPaise : -amountPaise;
+  const period = budgetPeriod || cycleOf(date || today(), view.settings);
+  if (view.derived.period === view.derived.currentPeriod || period <= view.derived.period) {
+    view.derived.bankBalancePaise += delta;
+  }
+  const c = categoryId ? view.categories.find(x => x.id === categoryId) : null;
+  if (c) {
+    if (period <= view.derived.period) {
+      c.balancePaise += delta;
+    } else if (view.derived.period === view.derived.currentPeriod && view.derived.safety) {
+      view.derived.safety.futureReservedPaise = (view.derived.safety.futureReservedPaise || 0) + delta;
+    }
+    if (period === view.derived.period) {
+      if (txKind === 'expense') {
+        const spentSign = revert ? (direction === 'in' ? -1 : 1) : (direction === 'out' ? 1 : -1);
+        view.derived.summary.grossSpentPaise = Math.max(0, (view.derived.summary.grossSpentPaise || 0) + spentSign * amountPaise);
+        view.derived.summary.spentByCategory[categoryId] = Math.max(0, (view.derived.summary.spentByCategory[categoryId] || 0) + spentSign * amountPaise);
+      }
+      const cm = view.derived.commitments?.find(i => i.categoryId === categoryId);
+      if (cm && ['expense', 'transfer'].includes(txKind)) {
+        const paySign = revert ? (direction === 'in' ? -1 : 1) : (direction === 'out' ? 1 : -1);
+        cm.paidPaise = Math.max(0, (cm.paidPaise || 0) + paySign * amountPaise);
+        cm.remainingPaise = settleBill ? 0 : Math.max(0, (cm.targetPaise || 0) - cm.paidPaise);
+        if (cm.remainingPaise === 0 && (cm.targetPaise > 0 || settleBill)) cm.status = 'done';
+        else if (cm.remainingPaise > 0 && cm.status === 'done') cm.status = 'pending';
+      }
+    }
+  } else if (view.derived.period === view.derived.currentPeriod || period <= view.derived.period) {
+    view.derived.unallocatedPaise += delta;
+  }
+  if (!skipTxRow && Array.isArray(view.transactions)) {
+    view.transactions.unshift({
+      id: `pending_${id}`,
+      date: date || today(),
+      budgetPeriod: period,
+      description: description || 'Pending entry',
+      amountPaise,
+      direction,
+      kind: txKind || 'expense',
+      categoryId: categoryId || null,
+      notes: notes || '',
+      createdAt: createdAt || new Date().toISOString(),
+      _pending: true
+    });
+  }
+}
+
+function recalcSafety(view) {
+  const s = view.derived?.safety;
+  if (!s) return;
+  const categories = view.categories || [];
+  const commitments = view.derived.commitments || [];
+  const bank = view.derived.bankBalancePaise;
+  const futureReserved = s.futureReservedPaise || 0;
+  const positive = categories.reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
+  const spending = categories.filter(c => type(c) === 'spending').reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
+  const reserved = categories.filter(c => type(c) !== 'spending').reduce((n, c) => {
+    const cm = commitments.find(i => i.categoryId === c.id);
+    return n + Math.max(0, c.balancePaise, ['bill', 'loan'].includes(type(c)) ? (cm?.remainingPaise || 0) + (cm?.overduePaise || 0) : 0);
+  }, futureReserved) + (s.upcomingBillGapPaise || 0);
+  const purchaseReserve = categories.filter(c => type(c) === 'spending' && !(c.includeInDailyGuide ?? !c.rollover))
+    .reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
+  const safeToSpendPaise = Math.max(0, Math.min(spending, bank - reserved));
+  const dailyBudgetPaise = Math.max(0, Math.min(spending - purchaseReserve, bank - reserved - purchaseReserve));
+  const assignedReserve = categories.filter(c => type(c) !== 'spending').reduce((n, c) => n + Math.max(0, c.balancePaise), futureReserved);
+  s.safeToSpendPaise = safeToSpendPaise;
+  s.reservedPaise = assignedReserve;
+  s.protectedPaise = reserved;
+  s.purchaseReservePaise = purchaseReserve;
+  s.dailyBudgetPaise = dailyBudgetPaise;
+  s.dailyPaise = s.daysToPayday ? Math.floor(dailyBudgetPaise / s.daysToPayday) : null;
+  s.uncoveredPaise = Math.max(0, positive + futureReserved - bank);
+}
+
+function recalcAlertDerived(alerts) {
+  alerts.pendingCount = alerts.pending.length;
+  alerts.pendingTotalOutPaise = alerts.pending.filter(a => a.direction === 'out').reduce((n, a) => n + a.amountPaise, 0);
+  alerts.pendingTotalInPaise = alerts.pending.filter(a => a.direction === 'in').reduce((n, a) => n + a.amountPaise, 0);
+}
+
+function applyOptimisticOp(view, op) {
+  if (!op) return;
+  if (op.kind === 'tx_add') {
+    applyTxDelta(view, op);
     return;
   }
-  const total = rows.reduce((sum,r)=>sum+r.amountPaise,0);
-  const label = rows.some(r=>r.error) ? 'Review expenses' : 'Pending';
-  status.hidden = !rows.length && !offlineView && !cacheFailed && !refreshNeeded;
-  status.textContent = [
-    offlineView ? 'Offline · Last saved balances' : '',
-    rows.length ? label+' ('+rows.length+') · '+money(total)+' · View' : '',
-    refreshNeeded && !offlineView ? 'Refreshing balances' : '',
-    cacheFailed ? 'Offline storage unavailable' : ''
-  ].filter(Boolean).join(' · ');
+  if (op.kind === 'tx_delete') {
+    const idx = view.transactions.findIndex(t => t.id === op.txId);
+    if (idx === -1) return;
+    const [tx] = view.transactions.splice(idx, 1);
+    const reverseDir = tx.direction === 'in' ? 'out' : 'in';
+    applyTxDelta(view, {
+      amountPaise: tx.amountPaise,
+      direction: reverseDir,
+      txKind: tx.kind,
+      categoryId: tx.categoryId,
+      date: tx.date,
+      budgetPeriod: tx.budgetPeriod,
+      skipTxRow: true,
+      revert: true
+    });
+    return;
+  }
+  if (op.kind === 'move') {
+    const from = op.fromCategoryId ? view.categories.find(c => c.id === op.fromCategoryId) : null;
+    const to = op.toCategoryId ? view.categories.find(c => c.id === op.toCategoryId) : null;
+    if (from) from.balancePaise -= op.amountPaise;
+    else view.derived.unallocatedPaise -= op.amountPaise;
+    if (to) to.balancePaise += op.amountPaise;
+    else view.derived.unallocatedPaise += op.amountPaise;
+    view.moves.unshift({
+      id: `pending_${op.id}`,
+      fromCategoryId: op.fromCategoryId || null,
+      toCategoryId: op.toCategoryId || null,
+      amountPaise: op.amountPaise,
+      note: op.note || '',
+      date: today(),
+      budgetPeriod: op.period || view.derived.period,
+      createdAt: op.createdAt || new Date().toISOString(),
+      _pending: true
+    });
+    return;
+  }
+  const alerts = view.derived?.alerts;
+  if (!alerts) return;
+  if (op.kind === 'alert_confirm') {
+    const idx = alerts.pending.findIndex(a => a.id === op.alertId);
+    if (idx === -1) return;
+    const [alert] = alerts.pending.splice(idx, 1);
+    const p = op.payload || {};
+    const map = txMapping[p.txType] || { kind: alert.suggestedKind || 'expense', direction: alert.direction };
+    const amountPaise = p.amountPaise ?? alert.amountPaise;
+    const description = p.description ?? alert.description;
+    const date = p.date ?? alert.date;
+    const categoryId = map.kind === 'income' ? null : (p.categoryId ?? alert.suggestedCategoryId ?? null);
+    alerts.reviewed.unshift({
+      ...alert,
+      status: 'confirmed',
+      reviewedAt: op.createdAt || new Date().toISOString(),
+      transactionId: `pending_${op.id}`,
+      transactionExists: true,
+      confirmedSummary: { description, amountPaise, direction: map.direction, kind: map.kind, categoryId, date },
+      _pending: true
+    });
+    recalcAlertDerived(alerts);
+    applyTxDelta(view, {
+      id: op.id,
+      amountPaise,
+      direction: map.direction,
+      txKind: map.kind,
+      categoryId,
+      date,
+      budgetPeriod: p.budgetPeriod,
+      description,
+      notes: p.notes || '',
+      settleBill: p.settleBill === true,
+      createdAt: op.createdAt
+    });
+    return;
+  }
+  if (op.kind === 'alert_dismiss') {
+    const idx = alerts.pending.findIndex(a => a.id === op.alertId);
+    if (idx === -1) return;
+    const [alert] = alerts.pending.splice(idx, 1);
+    alerts.reviewed.unshift({
+      ...alert,
+      status: 'dismissed',
+      reviewedAt: op.createdAt || new Date().toISOString(),
+      dismissReason: op.reason || null,
+      _pending: true
+    });
+    recalcAlertDerived(alerts);
+    return;
+  }
+  if (op.kind === 'alert_undo') {
+    const idx = alerts.reviewed.findIndex(a => a.id === op.alertId);
+    if (idx === -1) return;
+    const [alert] = alerts.reviewed.splice(idx, 1);
+    const wasConfirmed = alert.status === 'confirmed';
+    const sum = alert.confirmedSummary;
+    const txId = alert.transactionId;
+    alerts.pending.unshift({
+      ...alert,
+      status: 'pending',
+      reviewedAt: null,
+      transactionId: null,
+      confirmedSummary: null,
+      dismissReason: null,
+      _pending: true
+    });
+    recalcAlertDerived(alerts);
+    if (wasConfirmed) {
+      const txIdx = txId ? view.transactions.findIndex(t => t.id === txId) : -1;
+      if (txIdx !== -1) {
+        const [tx] = view.transactions.splice(txIdx, 1);
+        applyTxDelta(view, {
+          amountPaise: tx.amountPaise,
+          direction: tx.direction === 'in' ? 'out' : 'in',
+          txKind: tx.kind,
+          categoryId: tx.categoryId,
+          date: tx.date,
+          budgetPeriod: tx.budgetPeriod,
+          skipTxRow: true,
+          revert: true
+        });
+      } else if (sum) {
+        applyTxDelta(view, {
+          amountPaise: sum.amountPaise,
+          direction: sum.direction === 'in' ? 'out' : 'in',
+          txKind: sum.kind,
+          categoryId: sum.categoryId,
+          date: sum.date,
+          skipTxRow: true,
+          revert: true
+        });
+      }
+    }
+    return;
+  }
+  if (op.kind === 'alert_confirm_ready') {
+    for (const alertId of op.alertIds || []) {
+      const found = alerts.pending.find(a => a.id === alertId && a.suggestedCategoryId);
+      if (found) {
+        applyOptimisticOp(view, {
+          kind: 'alert_confirm',
+          id: `${op.id}_${alertId}`,
+          alertId,
+          payload: {
+            txType: found.suggestedType,
+            categoryId: found.suggestedCategoryId,
+            description: found.description,
+            amountPaise: found.amountPaise,
+            date: found.date
+          },
+          createdAt: op.createdAt
+        });
+      }
+    }
+    return;
+  }
+  if (op.kind === 'alert_undo_batch') {
+    for (const alertId of op.alertIds || []) {
+      applyOptimisticOp(view, { kind: 'alert_undo', id: `${op.id}_${alertId}`, alertId, createdAt: op.createdAt });
+    }
+  }
 }
-function reviewExpenses() {
-  const rows = waitingExpenses();
-  modal('Expense sync',`<p class="hint">Balances reflect the last server update. Pending expenses sync automatically when connected.</p>
-    ${rows.map(r=>`<div class="setup-note"><strong>${esc(r.description)} · ${money(r.amountPaise)}</strong>
-    <p>${esc(r.date)} · ${esc(r.bucket)} · ${esc(r.error || 'Waiting for confirmation')}</p>
-    ${r.error ? button('Discard rejected entry','expense-discard','data-id="'+esc(r.id)+'"','ghost small') : ''}</div>`).join('')}
-    ${button('Retry sync','expense-retry','','primary wide')}`);
+
+function collectActiveOps() {
+  const ops = [];
+  const activeMobileIds = new Set();
+  for (const row of safeWaitingExpenses()) {
+    if (row.error) continue;
+    activeMobileIds.add(row.id);
+    ops.push(mobileRowToOp(row));
+  }
+  for (const row of recentlySyncedMobileOps) {
+    if (!activeMobileIds.has(row.id)) ops.push(mobileRowToOp(row));
+  }
+  for (const item of webOutbox) {
+    if (item.status !== 'error' && item.op) ops.push(item.op);
+  }
+  return ops;
 }
+
+function projectState(base) {
+  if (!base) return null;
+  const ops = collectActiveOps();
+  if (!ops.length) return base;
+  const view = JSON.parse(JSON.stringify(base));
+  for (const op of ops) applyOptimisticOp(view, op);
+  recalcSafety(view);
+  return view;
+}
+
+function setServerState(state, { clearRecentMobile = false, clearRecentCount = null } = {}) {
+  serverState = state;
+  if (clearRecentMobile) {
+    if (clearRecentCount != null) recentlySyncedMobileOps.splice(0, clearRecentCount);
+    else recentlySyncedMobileOps = [];
+  }
+  app.data = projectState(serverState);
+  if (app.data?.derived?.period) app.period = app.data.derived.period;
+}
+
+function reprojectAndRender({ keepAlertsModal = false } = {}) {
+  if (!serverState) return;
+  app.data = projectState(serverState);
+  if (!app.dirty) render();
+  else showSync();
+  if (keepAlertsModal && app.modal && $('#modal-root .alert-tabs')) {
+    openAlerts('pending', true);
+  } else if (app.modal && $('#modal-root .sync-hero')) {
+    openSyncStatus();
+  }
+}
+
+function syncSummary() {
+  const mobileRows = safeWaitingExpenses();
+  const webActive = webOutbox.filter(x => x.status !== 'error');
+  const webErrors = webOutbox.filter(x => x.status === 'error');
+  const mobileActive = mobileRows.filter(r => !r.error);
+  const mobileErrors = mobileRows.filter(r => Boolean(r.error));
+  const smsStatus = mobileAlertStatus();
+  const smsQueued = smsStatus?.queuedCount || 0;
+  const smsError = smsStatus?.lastError || '';
+  const unsyncedCount = mobileActive.length + webActive.length + smsQueued;
+  const errorCount = mobileErrors.length + webErrors.length + (smsError ? 1 : 0) + (cacheFailed ? 1 : 0);
+  const isOffline = offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false);
+  let state = 'synced';
+  if (errorCount > 0) state = 'error';
+  else if (unsyncedCount > 0) state = isOffline ? 'offline' : 'syncing';
+  else if (isOffline) state = 'offline';
+  return {
+    state,
+    isOffline,
+    unsyncedCount,
+    errorCount,
+    mobileRows,
+    webOutbox: [...webOutbox],
+    smsQueued,
+    smsError,
+    refreshNeeded
+  };
+}
+
+function renderSyncPillHtml() {
+  const s = syncSummary();
+  const badge = s.errorCount > 0
+    ? `!${s.errorCount}`
+    : s.unsyncedCount > 0
+      ? `${s.unsyncedCount}`
+      : s.isOffline
+        ? 'Off'
+        : '';
+  const title = s.errorCount > 0
+    ? `${s.errorCount} sync issue${s.errorCount === 1 ? '' : 's'} · Tap to review`
+    : s.unsyncedCount > 0
+      ? `${s.unsyncedCount} unsynced change${s.unsyncedCount === 1 ? '' : 's'} · Tap to view`
+      : s.isOffline
+        ? 'Offline · Tap for sync status'
+        : 'Synced with server · Tap to check or refresh';
+  return `<button type="button" class="icon-pill sync-pill is-${s.state}" data-action="sync-status" aria-label="${esc(title)}" title="${esc(title)}">
+    <span class="sync-dot is-${s.state}" aria-hidden="true"></span>${badge ? `<span class="sync-count">${esc(badge)}</span>` : ''}
+  </button>`;
+}
+
+function showSync() {
+  const oldBanner = $('#expense-sync');
+  if (oldBanner) oldBanner.remove();
+  const pill = $('.sync-pill');
+  if (!pill) return;
+  const s = syncSummary();
+  pill.className = `icon-pill sync-pill is-${s.state}`;
+  const badge = s.errorCount > 0
+    ? `!${s.errorCount}`
+    : s.unsyncedCount > 0
+      ? `${s.unsyncedCount}`
+      : s.isOffline
+        ? 'Off'
+        : '';
+  const title = s.errorCount > 0
+    ? `${s.errorCount} sync issue${s.errorCount === 1 ? '' : 's'} · Tap to review`
+    : s.unsyncedCount > 0
+      ? `${s.unsyncedCount} unsynced change${s.unsyncedCount === 1 ? '' : 's'} · Tap to view`
+      : s.isOffline
+        ? 'Offline · Tap for sync status'
+        : 'Synced with server · Tap to check or refresh';
+  pill.title = title;
+  pill.setAttribute('aria-label', title);
+  pill.innerHTML = `<span class="sync-dot is-${s.state}" aria-hidden="true"></span>${badge ? `<span class="sync-count">${esc(badge)}</span>` : ''}`;
+}
+
+function openSyncStatus() {
+  const s = syncSummary();
+  const headline = s.errorCount > 0
+    ? `${s.errorCount} item${s.errorCount === 1 ? '' : 's'} need attention`
+    : s.unsyncedCount > 0
+      ? (s.isOffline ? `Offline · ${s.unsyncedCount} queued` : `Syncing ${s.unsyncedCount} change${s.unsyncedCount === 1 ? '' : 's'}…`)
+      : s.isOffline
+        ? 'Offline · All earlier changes synced'
+        : 'Synced with server';
+  const lastText = lastSyncedAt
+    ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`
+    : '';
+
+  const mobileItems = s.mobileRows.map(r => {
+    const isAlert = r.endpoint === '/api/alerts/sync';
+    const title = isAlert
+      ? (r.label || `Alert ${r.action}`)
+      : `${r.description} · ${money(r.amountPaise)}`;
+    const sub = isAlert
+      ? (r.detail || 'Bank alert update')
+      : `${r.date} · ${r.bucket || 'Expense'}`;
+    return `<div class="sync-item ${r.error ? 'is-error' : ''}">
+      <div class="sync-item-main">
+        <strong>${esc(title)}</strong>
+        <small>${esc(sub)} · ${esc(r.error || (s.isOffline ? 'Saved on phone · waiting for internet' : 'Syncing in background…'))}</small>
+      </div>
+      ${r.error ? button('Discard', 'expense-discard', `data-id="${esc(r.id)}"`, 'small ghost') : ''}
+    </div>`;
+  });
+
+  const webItems = s.webOutbox.map(item => `
+    <div class="sync-item ${item.status === 'error' ? 'is-error' : ''}">
+      <div class="sync-item-main">
+        <strong>${esc(item.label)}</strong>
+        <small>${esc(item.detail || '')}${item.detail ? ' · ' : ''}${esc(item.error || (item.status === 'syncing' ? 'Syncing now…' : 'Queued…'))}</small>
+      </div>
+      ${item.status === 'error' ? button('Discard', 'web-op-discard', `data-id="${esc(item.id)}"`, 'small ghost') : ''}
+    </div>`);
+
+  const smsRow = s.smsQueued || s.smsError
+    ? [`<div class="sync-item ${s.smsError ? 'is-error' : ''}">
+        <div class="sync-item-main">
+          <strong>Bank SMS queue (${s.smsQueued})</strong>
+          <small>${esc(s.smsError || 'Waiting to upload parsed CBI SMS to Pending')}</small>
+        </div>
+      </div>`]
+    : [];
+
+  const allItems = [...mobileItems, ...webItems, ...smsRow];
+
+  modal(
+    'Sync status',
+    `<div class="sync-hero is-${s.state}">
+      <span class="sync-dot is-${s.state}" aria-hidden="true"></span>
+      <div>
+        <strong>${esc(headline)}</strong>
+        <small>${esc([s.isOffline ? 'No internet connection' : 'Connected to Khaata', lastText].filter(Boolean).join(' · '))}</small>
+      </div>
+    </div>
+    ${cacheFailed ? '<p class="hint bucket-warning">Offline cache could not be updated on this phone.</p>' : ''}
+    ${allItems.length
+      ? `<div class="sync-list">${allItems.join('')}</div>`
+      : '<p class="hint">Everything is up to date with your server ledger. Changes appear instantly and sync automatically in the background.</p>'}
+    <div class="modal-actions">
+      ${button('Close', 'close')}
+      ${s.unsyncedCount > 0 || s.errorCount > 0
+        ? button('Retry sync now', 'sync-retry-all', '', 'primary')
+        : button('Refresh now', 'sync-refresh', '', 'primary')}
+    </div>`,
+    'Changes save locally right away and sync in order.'
+  );
+}
+
+function enqueueWebOp({ label, detail = '', path, method = 'POST', body, op }) {
+  const id = `w_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const item = {
+    id,
+    label,
+    detail,
+    path,
+    method,
+    body,
+    op: op ? { ...op, id } : null,
+    status: 'queued',
+    error: null,
+    result: null,
+    createdAt: new Date().toISOString()
+  };
+  webOutbox.push(item);
+  reprojectAndRender();
+  void drainWebOutbox().then(() => {
+    if (webOutbox.some(x => x.status === 'queued') && !offlineView) void drainWebOutbox();
+  });
+  return item;
+}
+
+function drainWebOutbox() {
+  if (webOutboxDrainPromise) return webOutboxDrainPromise;
+  webOutboxDrainPromise = (async () => {
+    let retriedStale = false;
+    while (true) {
+      const next = webOutbox.find(x => x.status === 'queued');
+      if (!next) break;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        offlineView = true;
+        showSync();
+        break;
+      }
+      next.status = 'syncing';
+      next.error = null;
+      showSync();
+      try {
+        const res = await api(next.path, { method: next.method, body: next.body });
+        next.result = res;
+        const idx = webOutbox.indexOf(next);
+        if (idx !== -1) webOutbox.splice(idx, 1);
+        retriedStale = false;
+        lastSyncedAt = Date.now();
+        if (res.state) {
+          setServerState(res.state);
+          if (!app.dirty) render();
+          else showSync();
+          if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
+        }
+      } catch (err) {
+        const msg = err?.message || 'Sync failed.';
+        const isStale = /changed on another device/i.test(msg);
+        const isOfflineErr = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          err instanceof TypeError || /Failed to fetch|NetworkError|Could not load|Save could not be confirmed/i.test(msg);
+        if (isStale && !retriedStale) {
+          retriedStale = true;
+          next.status = 'queued';
+          try {
+            const fresh = await api('/api/state');
+            if (fresh.state) setServerState(fresh.state);
+            continue;
+          } catch {
+            offlineView = true;
+            showSync();
+            break;
+          }
+        }
+        if (isOfflineErr) {
+          next.status = 'queued';
+          offlineView = true;
+          showSync();
+          break;
+        }
+        next.status = 'error';
+        next.error = msg;
+        reprojectAndRender();
+        toast(`Sync rolled back: ${msg}`, true);
+        break;
+      }
+    }
+  })().finally(() => {
+    webOutboxDrainPromise = null;
+    showSync();
+    if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
+  });
+  return webOutboxDrainPromise;
+}
+
+async function flushWebOutbox() {
+  if (!webOutbox.length) return;
+  if (webOutbox.some(x => x.status === 'error')) {
+    throw new Error('Review or discard failed sync items before making this change.');
+  }
+  await drainWebOutbox();
+  if (webOutbox.some(x => x.status === 'error')) {
+    throw new Error('A background sync item failed. Tap the sync indicator to review.');
+  }
+  if (webOutbox.length > 0) {
+    throw new Error('Wait for pending changes to finish syncing before making this change.');
+  }
+}
+
 function watchExpenses() {
   if (!mobileStore || !app.data) return;
   const version = mobileStore.pending();
   if (version !== queueVersion) {
+    const prevRows = mobilePrevRows;
+    const nextRows = safeWaitingExpenses();
+    const nextIds = new Set(nextRows.map(r => r.id));
+    for (const row of prevRows) {
+      if (!row.error && !nextIds.has(row.id) && !recentlySyncedMobileOps.some(x => x.id === row.id)) {
+        recentlySyncedMobileOps.push(row);
+      }
+    }
+    mobilePrevRows = nextRows;
     const previous = queueVersion;
     queueVersion = version;
-    if (previous && previous !== '[]') refreshNeeded=true;
-    showSync();
+    if (previous && previous !== '[]') refreshNeeded = true;
+    reprojectAndRender();
   }
-  if (refreshNeeded && !checkingLedger && !app.modal && !app.busy && !app.dirty && !offlineView) {
-    lastActivity=Date.now();
-    void checkLedger();
+  if (refreshNeeded && !checkingLedger && !app.busy && !app.dirty && !offlineView) {
+    lastActivity = Date.now();
+    void checkLedger({ allowModal: true });
   }
 }
-function saveExpense(body,c) {
-  if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise<=0) throw new Error('Enter a positive amount.');
-  if (!body.description?.trim() || body.description.trim().length>120) throw new Error('Enter a name up to 120 characters.');
-  if (!body.date || body.date>today() || body.date<(app.data.settings.openingDate||'') || body.date<(app.data.historyStartsAt||'')) throw new Error('Choose a valid date within your ledger.');
-  if (!c || c.archived || !['bill','spending'].includes(type(c))) throw new Error('Choose an active spending or bill bucket.');
-  if (!mobileStore.enqueue(JSON.stringify({...body,bucket:c.name,ledger:app.data.settings.createdAt})))
+
+function saveExpense(body, c) {
+  if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise <= 0) throw new Error('Enter a positive amount.');
+  if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
+  if (!body.date || body.date > today() || body.date < (app.data.settings.openingDate || '') || body.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
+  if (!c || c.archived || !['bill', 'spending'].includes(type(c))) throw new Error('Choose an active spending or bill bucket.');
+  const payload = { ...body, endpoint: '/api/expenses/sync', bucket: c.name, ledger: app.data.settings.createdAt };
+  if (!mobileStore.enqueue(JSON.stringify(payload)))
     throw new Error('Not saved. Reconnect and refresh Khaata to enable offline storage.');
   close();
+  mobilePrevRows = safeWaitingExpenses();
   queueVersion = mobileStore.pending();
-  if (queueVersion==='[]') refreshNeeded=true;
-  showSync();
-  toast('Saved on this phone · Sync pending');
+  if (queueVersion === '[]') refreshNeeded = true;
+  reprojectAndRender();
+  toast(offlineView || !navigator.onLine ? 'Saved offline · Syncs when online' : 'Saved · Syncing…');
+}
+
+function saveMobileAlertAction({ action, alertId, alertIds, payload = {}, label, detail }) {
+  if (!mobileStore || !app.data?.settings?.createdAt) return false;
+  const row = {
+    endpoint: '/api/alerts/sync',
+    ledger: app.data.settings.createdAt,
+    action,
+    ...(alertId ? { alertId } : {}),
+    ...(alertIds ? { alertIds } : {}),
+    payload,
+    label,
+    detail
+  };
+  if (!mobileStore.enqueue(JSON.stringify(row))) return false;
+  mobilePrevRows = safeWaitingExpenses();
+  queueVersion = mobileStore.pending();
+  if (queueVersion === '[]') refreshNeeded = true;
+  reprojectAndRender({ keepAlertsModal: false });
+  return true;
+}
+
+function dispatchAlertAction({ action, alertId, alertIds, payload = {}, path, body = {}, label, detail, op }) {
+  if (mobileStore) {
+    if (saveMobileAlertAction({ action, alertId, alertIds, payload, label, detail })) {
+      return 'mobile';
+    }
+    if (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      throw new Error('Reconnect and refresh Khaata once to enable offline alert actions.');
+    }
+  }
+  enqueueWebOp({ label, detail, path, method: 'POST', body, op });
+  return 'web';
 }
 
 function deviceGate(action) {
@@ -321,21 +990,26 @@ function deviceGate(action) {
 
 async function api(path, { method = 'GET', body, period = app.period } = {}) {
   const sep = path.includes('?') ? '&' : '?';
-  if (mobileStore && !navigator.onLine) throw new Error('Offline. Only new expenses can be saved right now.');
+  if (mobileStore && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Offline. New expenses and bank alert reviews still work offline.');
+  }
   const beforeSync = mobileStore?.pending();
+  const rev = serverState?.ledgerRevision || app.data?.ledgerRevision;
   const response = await fetch(`${path}${sep}period=${period}`, {
     method,
     headers: {
-      ...(mobileStore && path === '/api/state' ? {'x-khaata-offline':'1'} : {}),
+      ...(mobileStore && path === '/api/state' ? { 'x-khaata-offline': '1' } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(method !== 'GET' && app.data?.ledgerRevision ? {'if-match': JSON.stringify(app.data.ledgerRevision)} : {})
+      ...(method !== 'GET' && rev ? { 'if-match': JSON.stringify(rev) } : {})
     },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const data = await response.json();
   if (data.code === 'LOGIN') {
     if (deviceGate('expired')) throw new Error('Unlock Khaata to continue.');
+    serverState = null;
     app.data = null;
+    webOutbox = [];
     app.dirty = app.modal = false;
     $('#modal-root').innerHTML = '';
     document.body.classList.remove('modal-open');
@@ -352,16 +1026,19 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
   if (data.state && (!data.state.derived?.safety || !data.state.derived?.fundingPreview || !data.state.derived?.investmentTotals)) {
     throw new Error('Khaata’s server is running an older version. Restart it with npm start, then reload this page.');
   }
+  if (data.state) {
+    offlineView = false;
+    lastSyncedAt = Date.now();
+  }
   if (mobileAlerts && data.state?.settings?.ingestToken) {
     syncMobileAlertToken(data.state.settings.ingestToken);
   }
   if (mobileStore && data.state) {
-    offlineView=false;
-    if (path==='/api/state') refreshNeeded = beforeSync !== mobileStore.pending();
-    if (data.state.derived.currentPeriod===data.state.derived.period) {
-      const copy=JSON.parse(JSON.stringify(data.state));
+    if (path === '/api/state') refreshNeeded = beforeSync !== mobileStore.pending();
+    if (data.state.derived.currentPeriod === data.state.derived.period) {
+      const copy = JSON.parse(JSON.stringify(data.state));
       delete copy.settings.ingestToken;
-      cacheFailed=!mobileStore.cache(JSON.stringify(copy), data.expenseTicket || '');
+      cacheFailed = !mobileStore.cache(JSON.stringify(copy), data.expenseTicket || '');
     }
     showSync();
   }
@@ -369,18 +1046,18 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
 }
 
 async function refresh() {
-  app.data = (await api('/api/state')).state;
-  app.period = app.data.derived.period;
+  const res = await api('/api/state');
+  setServerState(res.state, { clearRecentMobile: !refreshNeeded });
   render();
 }
 
 async function change(path, body, method = 'POST') {
-  if (mobileStore && ['/api/setup','/api/reset','/api/restore'].includes(path) && waitingExpenses().length)
-    throw new Error('Sync or review pending expenses before replacing your ledger.');
+  if (['/api/setup', '/api/reset', '/api/restore'].includes(path) && (safeWaitingExpenses().length || webOutbox.length))
+    throw new Error('Sync or review pending changes before replacing your ledger.');
+  await flushWebOutbox();
   const response = await api(path, { method, body });
   if (response.state) {
-    app.data = response.state;
-    app.period = app.data.derived.period;
+    setServerState(response.state);
   }
   return response;
 }
@@ -594,6 +1271,7 @@ function render() {
             </button>
             <nav class="nav-dock" aria-label="Main navigation">${mainNav}</nav>
             <div class="topbar-actions">
+              ${renderSyncPillHtml()}
               <button type="button" class="icon-pill alert-pill ${alertsState().pendingCount ? 'has-pending' : ''}" data-action="open-alerts" aria-label="Bank alerts" title="${alertsState().pendingCount ? `${alertsState().pendingCount} pending bank alert${alertsState().pendingCount === 1 ? '' : 's'}` : 'Bank alerts'}">${icon('bell', 18)}${alertsState().pendingCount ? `<span class="alert-badge">${alertsState().pendingCount > 99 ? '99+' : alertsState().pendingCount}</span>` : ''}</button>
               <button type="button" class="icon-pill ${app.view === 'settings' ? 'active' : ''}" data-action="nav" data-view="settings" aria-label="Settings" aria-current="${app.view === 'settings' ? 'page' : 'false'}" title="Settings">${icon('settings', 18)}</button>
               <button type="button" class="icon-pill" data-action="help" aria-label="Help & guide" title="Help & guide">${icon('help', 18)}</button>
@@ -1139,7 +1817,7 @@ function recentActivity() {
                 <button class="recent-row" type="button" data-action="edit" data-id="${t.id}">
                   ${c ? bucketIcon(c) : `<span class="bucket-icon ${incoming ? 'is-in' : 'is-out'}" aria-hidden="true">${icon(incoming ? 'in' : 'up', 18)}</span>`}
                   <span class="recent-main">
-                    <strong>${esc(t.description)}</strong>
+                    <strong>${esc(t.description)}${t._pending ? ' <span class="pending-tag">Syncing</span>' : ''}</strong>
                     <small>${shortDate(t.date)} · ${esc(c?.name || tag)}</small>
                   </span>
                   <strong class="${incoming ? 'positive' : ''}">${incoming ? '+' : '−'}${money(t.amountPaise)}</strong>
@@ -1633,8 +2311,10 @@ function updatePlanTotal() {
 
 function activityView() {
   const rows = [];
+  const usedBuckets = new Map();
   for (const t of app.data.transactions.filter(t => cycleKey(t.date) === app.period)) {
     const c = cat(t.categoryId);
+    if (c) usedBuckets.set(c.id, c.name);
     const typeBadge = t.startsCycle ? 'Salary · cycle start' : t.kind === 'income' ? 'Income' : t.kind === 'adjustment' ? 'Balance correction' : t.kind === 'transfer' ? (t.direction === 'in' ? 'Withdrawal' : 'Transfer out') : (t.direction === 'in' ? 'Refund' : 'Expense');
     rows.push({
       key: `${t.date}${t.createdAt}`,
@@ -1643,8 +2323,10 @@ function activityView() {
       detail: `${c?.name || typeBadge}${c ? ` · ${typeBadge}` : ''}`,
       amount: (t.direction === 'in' ? 1 : -1) * t.amountPaise,
       kind: t.kind,
+      categoryId: t.categoryId || '__none__',
       id: t.id,
       action: 'edit',
+      pending: Boolean(t._pending),
       icon: c?.icon || (t.kind === 'income' ? '↓' : '•'),
       color: c?.color || '#8a8376'
     });
@@ -1657,8 +2339,10 @@ function activityView() {
       detail: m.note ? `Bucket move · ${m.note}` : 'Bucket move (bank balance unchanged)',
       amount: m.amountPaise,
       kind: 'budget',
+      categoryId: '__budget__',
       id: m.id,
       action: 'move-detail',
+      pending: Boolean(m._pending),
       icon: '⇄',
       color: '#2b7259'
     });
@@ -1672,6 +2356,7 @@ function activityView() {
         detail: 'Monthly salary division into buckets',
         amount: null,
         kind: 'budget',
+        categoryId: '__budget__',
         id: a.id,
         action: 'allocation-detail',
         icon: '◷',
@@ -1680,6 +2365,10 @@ function activityView() {
     }
   }
   rows.sort((a, b) => b.key.localeCompare(a.key));
+  const bucketList = [...usedBuckets.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  if (app.bucketFilter !== 'all' && app.bucketFilter !== '__none__' && !usedBuckets.has(app.bucketFilter)) {
+    app.bucketFilter = 'all';
+  }
 
   return `
     <div class="page-stage">
@@ -1699,16 +2388,22 @@ function activityView() {
             ['budget', 'Bucket moves & funding']
           ].map(([v, l]) => `<option value="${v}" ${app.filter === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
+        ${bucketList.length ? `<select data-control="bucket-filter" aria-label="Filter by bucket">
+          <option value="all" ${app.bucketFilter === 'all' ? 'selected' : ''}>All buckets</option>
+          ${bucketList.map(([id, name]) => `<option value="${esc(id)}" ${app.bucketFilter === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+          <option value="__none__" ${app.bucketFilter === '__none__' ? 'selected' : ''}>Income &amp; unassigned</option>
+        </select>` : ''}
         ${button('+ Log income', 'income', '', 'ghost')}
         ${button('Move money', 'move')}
         ${(alertsState().pendingCount || alertsState().reviewed.length) ? button(`Bank alerts${alertsState().pendingCount ? ` (${alertsState().pendingCount})` : ''}`, 'open-alerts', '', alertsState().pendingCount ? 'primary' : 'ghost') : ''}
       </div>
+      <div class="activity-summary" id="activity-summary" hidden></div>
       <div class="panel activity-list">
         ${rows.map(r => `
-          <button class="activity-row" type="button" data-action="${r.action}" data-id="${r.id}" data-kind="${r.kind}" data-search="${esc(`${r.label} ${r.detail}`.toLowerCase())}">
+          <button class="activity-row" type="button" data-action="${r.action}" data-id="${r.id}" data-kind="${r.kind}" data-cat="${esc(r.categoryId || '')}" data-amount="${r.amount ?? 0}" data-search="${esc(`${r.label} ${r.detail}`.toLowerCase())}">
             ${bucketIcon(r)}
             <span class="activity-description">
-              <strong>${esc(r.label)}</strong>
+              <strong>${esc(r.label)}${r.pending ? ' <span class="pending-tag">Syncing</span>' : ''}</strong>
               <small>${shortDate(r.date)} · ${esc(r.detail)}</small>
             </span>
             <strong class="${r.kind !== 'budget' && r.amount > 0 ? 'positive' : r.kind !== 'budget' ? 'negative' : ''}">
@@ -1722,9 +2417,37 @@ function activityView() {
 
 function filterActivity() {
   let count = 0;
+  let outPaise = 0;
+  let inPaise = 0;
+  const q = app.search.trim().toLowerCase();
   for (const row of $$('.activity-row')) {
-    row.hidden = !(app.filter === 'all' || row.dataset.kind === app.filter) || !row.dataset.search.includes(app.search.toLowerCase());
-    if (!row.hidden) count++;
+    const kindOk = app.filter === 'all' || row.dataset.kind === app.filter;
+    const catOk = app.bucketFilter === 'all' || row.dataset.cat === app.bucketFilter;
+    const searchOk = !q || row.dataset.search.includes(q);
+    row.hidden = !(kindOk && catOk && searchOk);
+    if (!row.hidden) {
+      count++;
+      if (row.dataset.kind !== 'budget') {
+        const amt = Number(row.dataset.amount || 0);
+        if (amt < 0) outPaise += Math.abs(amt);
+        else if (amt > 0) inPaise += amt;
+      }
+    }
+  }
+  const summary = $('#activity-summary');
+  if (summary) {
+    const filtered = Boolean(q || app.filter !== 'all' || app.bucketFilter !== 'all');
+    summary.hidden = !filtered || count === 0;
+    if (!summary.hidden) {
+      const parts = [`${count} ${count === 1 ? 'entry' : 'entries'}`];
+      if (outPaise > 0) parts.push(`Out ${money(outPaise)}`);
+      if (inPaise > 0) parts.push(`In ${money(inPaise)}`);
+      if (outPaise > 0 && inPaise > 0) {
+        const net = inPaise - outPaise;
+        parts.push(`Net ${net >= 0 ? '+' : '−'}${money(Math.abs(net))}`);
+      }
+      summary.textContent = parts.join(' · ');
+    }
   }
   const empty = $('#activity-empty');
   if (empty) empty.hidden = count > 0;
@@ -2136,10 +2859,31 @@ function openTransaction({ id, categoryId, income = false, salary = false, adjus
         <span>Description</span>
         <input name="description" value="${esc(t?.description || (salary ? 'Salary' : ''))}" maxlength="120" placeholder="e.g. Lunch, petrol, rent" required>
       </label>
+      ${!t && !adjustment ? (() => {
+        const recentDescs = [];
+        const seen = new Set();
+        for (const row of app.data.transactions) {
+          if (row.kind !== 'expense' || row.direction !== 'out' || !row.description) continue;
+          const k = row.description.trim().toLowerCase();
+          if (seen.has(k) || ['upi debit', 'bank debit'].includes(k)) continue;
+          seen.add(k);
+          recentDescs.push({ desc: row.description.trim(), catId: row.categoryId || '' });
+          if (recentDescs.length >= 4) break;
+        }
+        return recentDescs.length
+          ? `<div class="quick-chips" data-tx-recent ${activeType === 'expense' ? '' : 'hidden'}>${recentDescs.map(r => `<button type="button" class="type-chip" data-action="tx-pick-recent" data-desc="${esc(r.desc)}" data-cat="${esc(r.catId)}">${esc(r.desc)}</button>`).join('')}</div>`
+          : '';
+      })() : ''}
       <label class="field" data-field="category">
         <span class="between"><span data-category-label>Bucket</span><small data-category-balance></small></span>
         <select name="categoryId" data-selected="${esc(category?.id || '')}"></select>
       </label>
+      ${!t && !adjustment ? (() => {
+        const quickSpending = active().filter(c => type(c) === 'spending').slice(0, 6);
+        return quickSpending.length
+          ? `<div class="quick-chips" data-tx-quick-buckets ${activeType === 'expense' ? '' : 'hidden'}>${quickSpending.map(c => `<button type="button" class="type-chip ${c.id === category?.id ? 'active' : ''}" data-action="tx-pick-bucket" data-cat="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>`
+          : '';
+      })() : ''}
       <p class="tx-helper" data-tx-helper></p>
       <details class="form-details tx-dates" ${t || adjustment || activeType !== 'expense' || category && type(category) === 'bill' ? 'open' : ''}>
         <summary data-date-summary>Today · ${monthName(currentMonth())} budget</summary>
@@ -2227,6 +2971,15 @@ function updateTransactionFields() {
     ? 'Returns go to Unassigned' : `${money(c.balancePaise)} in bucket`;
   const bill = c && ['bill', 'loan'].includes(type(c)) && k !== 'income' && txMapping[k].direction === 'out';
   $('[data-field=settled]', f).hidden = !bill;
+  const recentChips = $('[data-tx-recent]', f);
+  if (recentChips) recentChips.hidden = k !== 'expense';
+  const bucketChips = $('[data-tx-quick-buckets]', f);
+  if (bucketChips) {
+    bucketChips.hidden = k !== 'expense';
+    for (const chip of $$('[data-action="tx-pick-bucket"]', bucketChips)) {
+      chip.classList.toggle('active', chip.dataset.cat === select.value);
+    }
+  }
   if (bill) $('.tx-dates', f).open = true;
   updateTransactionWarning();
 }
@@ -2373,7 +3126,10 @@ function openMove(toId, fromId, amount) {
     return;
   }
   const target = cat(toId);
-  const from = sources.find(c => c.id === fromId) || sources.find(c => c.id !== toId);
+  const richestSpending = !fromId && target?.balancePaise < 0
+    ? [...positives.filter(c => type(c) === 'spending' && c.id !== toId)].sort((a, b) => b.balancePaise - a.balancePaise)[0]
+    : null;
+  const from = richestSpending || sources.find(c => c.id === fromId) || sources.find(c => c.id !== toId);
   const to = toId || (fromId ? '' : d.unallocatedPaise < 0 ? '' : active().find(c => c.balancePaise < 0 && c.id !== from?.id)?.id || active().find(c => c.id !== from?.id)?.id || '');
 
   modal(
@@ -2519,7 +3275,7 @@ function openBucket(id) {
            ${bucketTxs.map(tx => `
              <button class="recent-row" type="button" data-action="edit" data-id="${tx.id}">
                <span class="recent-main">
-                 <strong>${esc(tx.description)}</strong>
+                 <strong>${esc(tx.description)}${tx._pending ? ' <span class="pending-tag">Syncing</span>' : ''}</strong>
                  <small>${shortDate(tx.date)}</small>
                </span>
                <strong class="${tx.direction === 'in' ? 'positive' : ''}">${tx.direction === 'in' ? '+' : '−'}${money(tx.amountPaise)}</strong>
@@ -2776,9 +3532,11 @@ function updateAlertCard(form) {
   }
 }
 
-function openAlerts(tab = null) {
+function openAlerts(tab = null, preserveScroll = false) {
+  const prevScroll = preserveScroll ? ($('#modal-root .modal')?.scrollTop || 0) : 0;
   const a = alertsState();
   const activeTab = tab || (a.pendingCount > 0 ? 'pending' : 'reviewed');
+  const readyAlerts = a.pending.filter(item => item.suggestedCategoryId && !(item.possibleDuplicates?.length));
   const reviewedRows = a.reviewed.map(item => {
     const summary = item.confirmedSummary;
     const desc = summary?.description || item.description;
@@ -2794,7 +3552,7 @@ function openAlerts(tab = null) {
       <div class="alert-reviewed-main">
         <div class="row">
           <span class="alert-status-pill ${item.status === 'confirmed' ? 'is-on' : 'is-off'}">${item.status === 'confirmed' ? 'Confirmed' : 'Dismissed'}</span>
-          <strong>${esc(desc)}</strong>
+          <strong>${esc(desc)}${item._pending ? ' <span class="pending-tag">Syncing</span>' : ''}</strong>
         </div>
         <small>${esc(sub)}</small>
       </div>
@@ -2814,6 +3572,11 @@ function openAlerts(tab = null) {
       </div>
       ${button(icon('upload', 14) + 'Import PhonePe PDF', 'open-phonepe-import', '', 'small ghost')}
     </div>
+    ${activeTab === 'pending' && readyAlerts.length >= 2 ? `
+      <div class="alert-ready-bar">
+        <span><strong>${readyAlerts.length} alerts</strong> already matched to buckets (no duplicates)</span>
+        ${button(`Confirm ${readyAlerts.length} ready`, 'alert-confirm-ready', `data-ids="${esc(readyAlerts.map(x => x.id).join(','))}"`, 'small primary')}
+      </div>` : ''}
     ${activeTab === 'pending'
       ? (a.pending.length
           ? `<div class="alert-stack">${a.pending.map(alertCard).join('')}</div>`
@@ -2826,6 +3589,10 @@ function openAlerts(tab = null) {
   );
   for (const form of $$('#modal-root [data-form="alert-confirm"]')) {
     updateAlertCard(form);
+  }
+  if (prevScroll > 0) {
+    const dialog = $('#modal-root .modal');
+    if (dialog) dialog.scrollTop = prevScroll;
   }
 }
 
@@ -2980,12 +3747,47 @@ async function uploadPhonePePdf(file) {
 }
 
 async function undoAlertAction(alertId) {
-  const res = await change(`/api/alerts/${alertId}/undo`, {});
-  render();
+  const existing = alertsState().reviewed.find(a => a.id === alertId);
+  if (existing?.confirmedSummary?.startsCycle) {
+    const res = await change(`/api/alerts/${alertId}/undo`, {});
+    render();
+    if (app.modal && $('#modal-root .alert-tabs')) openAlerts('pending');
+    toast(res.transactionDeleted ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
+    return;
+  }
+  const wasConfirmed = existing ? existing.status === 'confirmed' : true;
+  const desc = existing?.confirmedSummary?.description || existing?.description || 'Bank alert';
+  const amt = existing ? money(existing.confirmedSummary?.amountPaise ?? existing.amountPaise) : '';
+  dispatchAlertAction({
+    action: 'undo',
+    alertId,
+    path: `/api/alerts/${alertId}/undo`,
+    body: {},
+    label: `Undo: ${desc}`,
+    detail: amt,
+    op: { kind: 'alert_undo', alertId, createdAt: new Date().toISOString() }
+  });
   if (app.modal && $('#modal-root .alert-tabs')) {
     openAlerts('pending');
   }
-  toast(res.transactionDeleted ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
+  toast(wasConfirmed ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
+}
+
+async function undoAlertBatchAction(alertIds) {
+  if (!alertIds?.length) return;
+  dispatchAlertAction({
+    action: 'undo-batch',
+    alertIds,
+    path: '/api/alerts/undo-batch',
+    body: { alertIds },
+    label: `Undo ${alertIds.length} alerts`,
+    detail: 'Batch undo',
+    op: { kind: 'alert_undo_batch', alertIds, createdAt: new Date().toISOString() }
+  });
+  if (app.modal && $('#modal-root .alert-tabs')) {
+    openAlerts('pending');
+  }
+  toast('Batch undone — moved back to Waiting.');
 }
 
 function help() {
@@ -3051,25 +3853,69 @@ async function selectMonth(period) {
   if (app.dirty && !confirm('Discard unsaved plan changes?')) return;
   app.dirty = false;
   const response = await api('/api/state', {period});
-  app.data = response.state;
-  app.period = response.state.derived.period;
+  setServerState(response.state);
   render();
 }
 
 async function handleAction(el) {
   const id = el.dataset.id;
   switch (el.dataset.action) {
-    case 'expense-sync': reviewExpenses(); break;
+    case 'expense-sync':
+    case 'sync-status':
+      openSyncStatus();
+      break;
+    case 'sync-retry-all': {
+      for (const item of webOutbox) {
+        if (item.status === 'error') {
+          item.status = 'queued';
+          item.error = null;
+        }
+      }
+      if (mobileStore) mobileStore.retry();
+      if (mobileAlerts) mobileAlerts.retry();
+      refreshNeeded = true;
+      lastActivity = Date.now();
+      reprojectAndRender();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        toast('Still offline — changes will sync automatically when connected.');
+      } else {
+        await drainWebOutbox();
+        if (!webOutbox.some(x => x.status === 'error')) {
+          try {
+            await refresh();
+          } catch {
+            offlineView = true;
+            showSync();
+          }
+        }
+      }
+      if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
+      break;
+    }
+    case 'web-op-discard': {
+      const idx = webOutbox.findIndex(x => x.id === id);
+      if (idx !== -1) {
+        webOutbox.splice(idx, 1);
+        reprojectAndRender();
+        toast('Failed change discarded.');
+      }
+      break;
+    }
     case 'expense-retry':
       close(); mobileStore.retry(); refreshNeeded=true; lastActivity=Date.now();
       await refresh(); break;
     case 'expense-discard':
-      if (confirm('Remove this rejected expense from this phone?')) {
-        mobileStore.discard(id); close(); showSync();
+      if (confirm('Remove this rejected change from this phone?')) {
+        mobileStore.discard(id);
+        mobilePrevRows = safeWaitingExpenses();
+        queueVersion = mobileStore.pending();
+        reprojectAndRender();
       }
       break;
     case 'logout':
-      if (mobileStore && waitingExpenses().length) throw new Error('Sync or review pending expenses before signing out.');
+      if (safeWaitingExpenses().length || webOutbox.some(x => x.status !== 'error')) {
+        throw new Error('Sync or review pending changes before signing out.');
+      }
       await api('/api/logout', {method:'POST'});
       if (!deviceGate('logout')) location.reload();
       break;
@@ -3142,6 +3988,10 @@ async function handleAction(el) {
       openTransaction({id, salary:true});
       break;
     case 'edit':
+      if (String(id || '').startsWith('pending_')) {
+        toast('Still syncing — available to edit in a moment.');
+        break;
+      }
       openTransaction({ id });
       break;
     case 'classify':
@@ -3263,14 +4113,34 @@ async function handleAction(el) {
       updatePlanTotal();
       break;
     }
-    case 'delete-tx':
-      if (confirm('Delete this entry and reverse its effect?')) {
+    case 'delete-tx': {
+      if (String(id || '').startsWith('pending_')) {
+        toast('Still syncing — try again in a moment.');
+        break;
+      }
+      if (!confirm('Delete this entry and reverse its effect?')) break;
+      const tx = app.data.transactions.find(t => t.id === id);
+      const isSimple = tx && !tx.startsCycle && !tx.correctionId && !tx.reversalOf &&
+        !app.data.transactions.some(t => t.reversalOf === tx.id) &&
+        !(mobileStore && (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)));
+      if (isSimple) {
+        close();
+        enqueueWebOp({
+          label: `Delete: ${tx.description}`,
+          detail: money(tx.amountPaise),
+          path: `/api/transactions/${id}`,
+          method: 'DELETE',
+          op: { kind: 'tx_delete', txId: id }
+        });
+        toast('Entry deleted.');
+      } else {
         await change(`/api/transactions/${id}`, undefined, 'DELETE');
         close();
         render();
         toast('Entry deleted.');
       }
       break;
+    }
     case 'reverse':
       if (confirm('Record money returned from this failed payment?')) {
         await change(`/api/transactions/${id}/reverse`, {});
@@ -3295,9 +4165,10 @@ async function handleAction(el) {
     }
     case 'move-detail': {
       const m = app.data.moves.find(m => m.id === id);
+      if (!m) break;
       modal(
         'Bucket move',
-        `<p class="eyebrow">${shortDate(m.date || m.createdAt.slice(0, 10))}</p>
+        `<p class="eyebrow">${shortDate(m.date || m.createdAt.slice(0, 10))}${m._pending ? ' · Syncing' : ''}</p>
          <p><strong>${esc(cat(m.fromCategoryId)?.name || 'Unassigned')}</strong> → <strong>${esc(cat(m.toCategoryId)?.name || 'Unassigned')}</strong></p>
          <p class="big-money">${money(m.amountPaise)}</p>
          ${m.note ? `<p class="hint">${esc(m.note)}</p>` : ''}
@@ -3341,6 +4212,56 @@ async function handleAction(el) {
     case 'open-alerts':
       openAlerts();
       break;
+    case 'sync-refresh':
+      if (app.modal && $('#modal-root .sync-hero')) close();
+      if (mobileStore) mobileStore.retry();
+      if (mobileAlerts) mobileAlerts.retry();
+      lastActivity = Date.now();
+      await drainWebOutbox();
+      await refresh();
+      toast('Up to date.');
+      break;
+    case 'tx-pick-recent': {
+      const f = $('[data-form=tx]');
+      if (f) {
+        f.elements.description.value = el.dataset.desc || '';
+        if (el.dataset.cat && !f.elements.categoryId.value) {
+          f.elements.categoryId.value = el.dataset.cat;
+          f.elements.categoryId.dataset.selected = el.dataset.cat;
+        }
+        updateTransactionFields();
+      }
+      break;
+    }
+    case 'tx-pick-bucket': {
+      const f = $('[data-form=tx]');
+      if (f && f.elements.categoryId) {
+        f.elements.categoryId.value = el.dataset.cat || '';
+        f.elements.categoryId.dataset.selected = el.dataset.cat || '';
+        updateTransactionFields();
+      }
+      break;
+    }
+    case 'alert-confirm-ready': {
+      const alertIds = String(el.dataset.ids || '').split(',').filter(Boolean);
+      if (!alertIds.length) break;
+      dispatchAlertAction({
+        action: 'confirm-ready',
+        alertIds,
+        path: '/api/alerts/confirm-ready',
+        body: { alertIds },
+        label: `Confirm ${alertIds.length} ready alerts`,
+        detail: 'Batch confirm',
+        op: { kind: 'alert_confirm_ready', alertIds, createdAt: new Date().toISOString() }
+      });
+      if (alertsState().pendingCount > 0) openAlerts('pending');
+      else close();
+      toast(`Confirmed ${alertIds.length} categorized alerts.`, {
+        actionLabel: 'Undo all',
+        onAction: () => undoAlertBatchAction(alertIds)
+      });
+      break;
+    }
     case 'open-phonepe-import':
       openPhonePeImport();
       break;
@@ -3374,9 +4295,18 @@ async function handleAction(el) {
     }
     case 'alert-dismiss': {
       const reason = el.dataset.reason || '';
-      await change(`/api/alerts/${id}/dismiss`, { reason });
-      render();
-      if (alertsState().pendingCount > 0) openAlerts('pending');
+      const alert = alertsState().pending.find(a => a.id === id);
+      dispatchAlertAction({
+        action: 'dismiss',
+        alertId: id,
+        payload: { reason },
+        path: `/api/alerts/${id}/dismiss`,
+        body: { reason },
+        label: `Dismiss: ${alert?.description || 'Bank alert'}`,
+        detail: alert ? money(alert.amountPaise) : '',
+        op: { kind: 'alert_dismiss', alertId: id, reason, createdAt: new Date().toISOString() }
+      });
+      if (alertsState().pendingCount > 0) openAlerts('pending', true);
       else close();
       toast('Alert dismissed.', {
         actionLabel: 'Undo',
@@ -3609,10 +4539,85 @@ document.addEventListener('submit', async event => {
         saveExpense(body,c);
         return;
       }
-      await change(f.dataset.id ? `/api/transactions/${f.dataset.id}` : '/api/transactions', body, f.dataset.id ? 'PUT' : 'POST');
+      const canOptimisticTx = !f.dataset.id && !body.adjustmentId && !body.salaryPeriod &&
+        ['expense', 'refund', 'transfer'].includes(data.get('txType')) &&
+        !(mobileStore && (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)));
+      if (canOptimisticTx) {
+        if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise <= 0) throw new Error('Enter a positive amount.');
+        if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
+        if (!body.date || body.date > today() || body.date < (app.data.settings.openingDate || '') || body.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
+        if (!c || c.archived) throw new Error('Choose an active bucket.');
+        if (mapping.kind === 'expense' && !['bill', 'loan', 'spending'].includes(type(c))) throw new Error('Choose a spending, bill or loan bucket.');
+        if (mapping.kind === 'transfer' && !['saving', 'investment'].includes(type(c))) throw new Error('Choose a savings or investment bucket.');
+        close();
+        const opItem = enqueueWebOp({
+          label: `${body.description.trim()} · ${money(body.amountPaise)}`,
+          detail: `${body.date} · ${c.name}`,
+          path: '/api/transactions',
+          method: 'POST',
+          body,
+          op: {
+            kind: 'tx_add',
+            txKind: mapping.kind,
+            direction: mapping.direction,
+            amountPaise: body.amountPaise,
+            description: body.description.trim(),
+            date: body.date,
+            budgetPeriod: body.budgetPeriod,
+            categoryId: body.categoryId,
+            notes: body.notes || '',
+            settleBill: body.settleBill === true,
+            createdAt: new Date().toISOString()
+          }
+        });
+        toast('Transaction saved.', {
+          actionLabel: 'Undo',
+          onAction: async () => {
+            if (opItem.status === 'queued') {
+              const i = webOutbox.indexOf(opItem);
+              if (i !== -1) webOutbox.splice(i, 1);
+              reprojectAndRender();
+              toast('Entry undone.');
+              return;
+            }
+            if (opItem.status === 'syncing') await drainWebOutbox();
+            const createdId = opItem.result?.transaction?.id;
+            if (createdId) {
+              enqueueWebOp({
+                label: `Undo: ${body.description.trim()}`,
+                detail: money(body.amountPaise),
+                path: `/api/transactions/${createdId}`,
+                method: 'DELETE',
+                op: { kind: 'tx_delete', txId: createdId }
+              });
+              toast('Entry undone.');
+            } else {
+              const i = webOutbox.indexOf(opItem);
+              if (i !== -1) webOutbox.splice(i, 1);
+              reprojectAndRender();
+              toast('Entry undone.');
+            }
+          }
+        });
+        return;
+      }
+      const savedRes = await change(f.dataset.id ? `/api/transactions/${f.dataset.id}` : '/api/transactions', body, f.dataset.id ? 'PUT' : 'POST');
       close();
       render();
-      toast(body.salaryPeriod ? 'Salary saved. Cycle started.' : 'Transaction saved.');
+      const createdId = !f.dataset.id && !body.adjustmentId ? savedRes.transaction?.id : null;
+      toast(
+        body.salaryPeriod ? 'Salary saved. Cycle started.' : 'Transaction saved.',
+        createdId
+          ? {
+              actionLabel: 'Undo',
+              onAction: async () => {
+                await change(`/api/transactions/${createdId}`, undefined, 'DELETE');
+                render();
+                toast('Entry undone.');
+              }
+            }
+          : false
+      );
       if (!f.dataset.id && data.get('txType') === 'withdraw' && c && !c.archived && app.period === currentMonth() && cat(c.id)?.balancePaise > 0) {
         openMove(undefined,c.id,Math.min(body.amountPaise,cat(c.id).balancePaise));
       }
@@ -3631,16 +4636,38 @@ document.addEventListener('submit', async event => {
       render();
       toast(app.data.derived.allocation?.remainingPaise ? 'Partially funded. Top up when more cash arrives.' : 'Budget funded.');
     } else if (form === 'move') {
-      await change('/api/move', {
+      const moveBody = {
         fromCategoryId: data.get('from') || null,
         toCategoryId: data.get('to') || null,
         amountPaise: paise(data.get('amount')),
-        note: data.get('note'),
+        note: String(data.get('note') || '').trim(),
         period: app.period
-      });
-      close();
-      render();
-      toast('Money moved.');
+      };
+      if (moveBody.fromCategoryId === moveBody.toCategoryId) throw new Error('Choose two different buckets.');
+      if (!Number.isSafeInteger(moveBody.amountPaise) || moveBody.amountPaise <= 0) throw new Error('Enter a positive amount.');
+      const avail = moveBody.fromCategoryId ? (cat(moveBody.fromCategoryId)?.balancePaise || 0) : app.data.derived.unallocatedPaise;
+      if (moveBody.amountPaise > avail) throw new Error('Not enough money in the source bucket.');
+      const canOptimisticMove = app.period === currentMonth() &&
+        !(mobileStore && (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)));
+      if (canOptimisticMove) {
+        const fromName = cat(moveBody.fromCategoryId)?.name || 'Unassigned';
+        const toName = cat(moveBody.toCategoryId)?.name || 'Unassigned';
+        close();
+        enqueueWebOp({
+          label: `Move ${money(moveBody.amountPaise)}`,
+          detail: `${fromName} → ${toName}`,
+          path: '/api/move',
+          method: 'POST',
+          body: moveBody,
+          op: { kind: 'move', ...moveBody, createdAt: new Date().toISOString() }
+        });
+        toast('Money moved.');
+      } else {
+        await change('/api/move', moveBody);
+        close();
+        render();
+        toast('Money moved.');
+      }
     } else if (form === 'bill') {
       await change(`/api/bills/${f.dataset.id}`, {
         period: data.get('period'),
@@ -3709,9 +4736,35 @@ document.addEventListener('submit', async event => {
       }
       if (payload.salaryPeriod && Date.parse(cycleStart(payload.salaryPeriod, app.data.settings)) - Date.parse(payload.date) > 14 * 86400000 &&
           !confirm('This is more than two weeks early. Start another salary cycle on ' + shortDate(payload.date) + '?')) return;
+      if (!reverseTransactionId && !payload.salaryPeriod) {
+        if (!Number.isSafeInteger(payload.amountPaise) || payload.amountPaise <= 0) throw new Error('Enter a positive amount.');
+        if (!payload.description?.trim() || payload.description.trim().length > 120) throw new Error('Enter a description up to 120 characters.');
+        if (!payload.date || payload.date > today() || payload.date < (app.data.settings.openingDate || '') || payload.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
+        const desc = payload.description.trim();
+        payload.description = desc;
+        const labelText = c ? `${money(payload.amountPaise)} → ${c.name}` : `${money(payload.amountPaise)} recorded`;
+        dispatchAlertAction({
+          action: 'confirm',
+          alertId,
+          payload,
+          path: `/api/alerts/${alertId}/confirm`,
+          body: payload,
+          label: `Confirm: ${desc}`,
+          detail: labelText,
+          op: { kind: 'alert_confirm', alertId, payload, createdAt: new Date().toISOString() }
+        });
+        if (alertsState().pendingCount > 0) openAlerts('pending', true);
+        else close();
+        const isOff = offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        toast(isOff ? `Confirmed offline · ${labelText}` : `Confirmed ${labelText}`, {
+          actionLabel: 'Undo',
+          onAction: () => undoAlertAction(alertId)
+        });
+        return;
+      }
       const res = await change(`/api/alerts/${alertId}/confirm`, payload);
       render();
-      if (alertsState().pendingCount > 0) openAlerts('pending');
+      if (alertsState().pendingCount > 0) openAlerts('pending', true);
       else close();
       const label = res.transaction?.categoryId
         ? `${money(res.transaction.amountPaise)} → ${cat(res.transaction.categoryId)?.name || 'Recorded'}`
@@ -3835,6 +4888,10 @@ document.addEventListener('change', async event => {
       app.filter = event.target.value;
       filterActivity();
     }
+    if (event.target.dataset.control === 'bucket-filter') {
+      app.bucketFilter = event.target.value;
+      filterActivity();
+    }
     if (event.target.dataset.control === 'quick-bt') {
       const f = event.target.closest('[data-form=quick-bucket]');
       const bt = findBucketType(event.target.value);
@@ -3944,7 +5001,7 @@ document.addEventListener('keydown', event => {
 });
 
 window.addEventListener('beforeunload', event => {
-  if (app.dirty) {
+  if (app.dirty || webOutbox.some(x => x.status !== 'error')) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -3984,57 +5041,77 @@ window.addEventListener('focus', resumeLedger);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') resumeLedger();
 });
-async function checkLedger() {
-  const previous = app.data;
-  if (checkingLedger || (previous?.ledgerRevision && Date.now() - lastActivity >= idleAfter)) return;
-  if (!app.data || app.modal || app.dirty || app.busy || document.visibilityState !== 'visible' || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+async function checkLedger({ allowModal = false } = {}) {
+  const previousServer = serverState;
+  if (checkingLedger || webOutboxDrainPromise || webOutbox.some(x => x.status !== 'error')) return;
+  if (previousServer?.ledgerRevision && Date.now() - lastActivity >= idleAfter) return;
+  if (!app.data || app.dirty || app.busy || document.visibilityState !== 'visible') return;
+  if (!allowModal && (app.modal || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName))) return;
   const period = app.period;
+  const recentCountAtStart = recentlySyncedMobileOps.length;
   checkingLedger = true;
   try {
     const response = await api('/api/state');
-    if (!app.data || app.modal || app.busy || app.dirty || app.period !== period || app.data !== previous) {
-      if (mobileStore && app.data && response.state.ledgerRevision !== app.data.ledgerRevision) refreshNeeded=true;
+    if (!app.data || app.busy || app.dirty || app.period !== period || serverState !== previousServer) {
+      if (mobileStore && app.data && response.state.ledgerRevision !== app.data.ledgerRevision) refreshNeeded = true;
       return;
     }
-    if (app.data.derived.currentPeriod === period && response.state.derived.currentPeriod !== period) {
+    if (!app.modal && app.data.derived.currentPeriod === period && response.state.derived.currentPeriod !== period) {
       await selectMonth(response.state.derived.currentPeriod);
       return;
     }
-    if (app.period === period && JSON.stringify(response.state) !== JSON.stringify(app.data)) {
-      app.data = response.state;
-      render();
+    const serverChanged = JSON.stringify(response.state) !== JSON.stringify(previousServer);
+    if (serverChanged || (!refreshNeeded && recentCountAtStart > 0)) {
+      setServerState(response.state, { clearRecentMobile: !refreshNeeded, clearRecentCount: recentCountAtStart });
+      if (!app.dirty) render();
+      else showSync();
+      if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
+    } else {
+      showSync();
     }
   } catch {
-    if (mobileStore && app.data) {offlineView=true;showSync();}
+    if (app.data) { offlineView = true; showSync(); }
   } finally {
     checkingLedger = false;
   }
 }
-setInterval(checkLedger, 30000);
+setInterval(() => void checkLedger(), 30000);
+window.addEventListener('offline', () => {
+  offlineView = true;
+  showSync();
+  if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
+});
+window.addEventListener('online', () => {
+  offlineView = false;
+  if (mobileStore) mobileStore.retry();
+  if (mobileAlerts) mobileAlerts.retry();
+  lastActivity = Date.now();
+  showSync();
+  void drainWebOutbox().then(() => checkLedger({ allowModal: true }));
+});
 if (mobileStore) {
-  setInterval(watchExpenses,2000);
-  window.addEventListener('offline',()=>{offlineView=true;showSync();});
-  window.addEventListener('online',()=>{
-    mobileStore.retry();
-    if (mobileAlerts) mobileAlerts.retry();
-    lastActivity=Date.now();
-    void checkLedger();
-  });
+  setInterval(watchExpenses, 2000);
 }
 
 async function init() {
   // Let the server choose the current salary cycle on first load.
   try {
     await refresh();
-    if (mobileStore) { queueVersion=mobileStore.pending(); mobileStore.retry(); }
-    if (mobileAlerts) mobileAlerts.retry();
+    if (mobileStore) {
+      mobilePrevRows = safeWaitingExpenses();
+      queueVersion = mobileStore.pending();
+      mobileStore.retry();
+      if (mobilePrevRows.length) reprojectAndRender();
+    }
+    if (mobileAlerts) { mobileAlerts.retry(); void checkSharedPdf(); }
   } catch (error) {
     if (mobileStore && error.message!=='Unlock Khaata to continue.') {
       const cached=mobileStore.snapshot();
       if (cached) {
         offlineView=true;
-        app.data=JSON.parse(cached);
-        app.period=app.data.derived.period;
+        mobilePrevRows = safeWaitingExpenses();
+        queueVersion = mobileStore.pending();
+        setServerState(JSON.parse(cached));
         render();
         return;
       }

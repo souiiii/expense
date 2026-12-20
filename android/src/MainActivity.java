@@ -71,9 +71,9 @@ public final class MainActivity extends Activity implements AlertStore.Host {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         // Identify every subresource request to the ngrok development domain.
-        s.setUserAgentString("KhaataAndroid/1.4");
+        s.setUserAgentString("KhaataAndroid/1.6");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
-        expenses=new ExpenseStore(this);
+        expenses=new ExpenseStore(this,this::notifySyncUpdated);
         alerts=new AlertStore(this,this);
         web.addJavascriptInterface(expenses,"KhaataExpenses");
         web.addJavascriptInterface(alerts,"KhaataAlerts");
@@ -147,6 +147,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
         setupGate(root);
+        captureSharedPdf(getIntent());
     }
 
     private static final int CONFIRM = 3;
@@ -158,6 +159,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
     private String pending;
     private boolean prompting, active, unlocked, hasSession;
     private int generation;
+    private long pickerOpenedAt;
     private CancellationSignal signal;
 
     private void setupGate(FrameLayout root) {
@@ -288,6 +290,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
             web.animate().alpha(1f).setDuration(240).start();
         }
         notifyAlertsUpdated();
+        notifySharedPdf();
     }
     private boolean online() {
         android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
@@ -371,10 +374,12 @@ public final class MainActivity extends Activity implements AlertStore.Host {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(mimeType);
         if (code == SAVE) intent.putExtra(Intent.EXTRA_TITLE,"khaata-"+LocalDate.now()+".json");
+        pickerOpenedAt = System.currentTimeMillis();
         startActivityForResult(intent,code);
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code,result,data);
+        if (code == OPEN || code == SAVE) pickerOpenedAt = 0L;
         if (code==CONFIRM) { confirmed(result==RESULT_OK); return; }
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (uri != null && !"content".equals(uri.getScheme())) uri = null;
@@ -434,6 +439,51 @@ public final class MainActivity extends Activity implements AlertStore.Host {
             }
         });
     }
+    private void notifySyncUpdated() {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && web != null) {
+                web.evaluateJavascript("window.__khaataSyncUpdated && window.__khaataSyncUpdated()", null);
+            }
+        });
+    }
+    private void notifySharedPdf() {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && web != null && unlocked) {
+                web.evaluateJavascript("window.__khaataSharedPdf && window.__khaataSharedPdf()", null);
+            }
+        });
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureSharedPdf(intent);
+    }
+    private void captureSharedPdf(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        intent.setAction(null);
+        if (uri == null || !"content".equals(uri.getScheme())) return;
+        new Thread(() -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n, total = 0;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > 8 * 1024 * 1024) {
+                        runOnUiThread(() -> Toast.makeText(this, "PDF is larger than 8 MB.", Toast.LENGTH_LONG).show());
+                        return;
+                    }
+                    out.write(buf, 0, n);
+                }
+                byte[] data = out.toByteArray();
+                if (data.length < 5 || data[0] != '%' || data[1] != 'P' || data[2] != 'D' || data[3] != 'F') return;
+                alerts.setSharedPdfBase64(android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP));
+                notifySharedPdf();
+            } catch (Exception ignored) {}
+        }).start();
+    }
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         if (code == SMS_PERMISSION) {
@@ -448,6 +498,11 @@ public final class MainActivity extends Activity implements AlertStore.Host {
     @Override protected void onStart() {
         super.onStart();
         active=true;
+        if (pickerOpenedAt > 0L && (System.currentTimeMillis() - pickerOpenedAt) >= 60_000L) {
+            pickerOpenedAt = 0L;
+            secret.setText("");
+            showGate(null);
+        }
         if (!unlocked && vault.remembered() && !prompting) {
             gate.post(() -> {
                 if (active && !unlocked && vault.remembered() && !prompting) beginUnlock();
@@ -457,7 +512,8 @@ public final class MainActivity extends Activity implements AlertStore.Host {
     @Override protected void onStop() {
         active=false;
         generation++;
-        if (!prompting) {
+        boolean inFilePicker = pickerOpenedAt > 0L && (System.currentTimeMillis() - pickerOpenedAt) < 60_000L;
+        if (!prompting && !inFilePicker) {
             secret.setText("");
             showGate(null);
         }
