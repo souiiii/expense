@@ -194,6 +194,17 @@ try {
   const afterMove=(await (await call('state')).json()).state;
   assert.equal(afterMove.derived.bankBalancePaise,bankBeforeMove);
   assert.ok(afterMove.syncedEntryIds.includes(move.id));
+  const ledger = state.settings.createdAt;
+  const webMove = {ledger,requestId:randomUUID(),period:currentPeriod,amountPaise:1,fromCategoryId:null,toCategoryId:'fun'};
+  const sendWeb = (path,row) => call(path,row,{'if-match':JSON.stringify(revision)});
+  for (const [path,row] of [['transactions',{...edit,ledger,requestId:randomUUID()}],['move',webMove]]) {
+    const start=writes;
+    assert.equal((await sendWeb(path,row)).status,200);
+    assert.equal((await sendWeb(path,row)).status,200);
+    assert.equal(writes,start+1);
+    assert.equal((await sendWeb(path,{...row,amountPaise:2})).status,409);
+  }
+  assert.equal((await sendWeb('move',{...webMove,requestId:randomUUID(),period:'2001-01'})).status,400);
   console.log('Passed offline transfers, income, refunds, withdrawals, moves, distinct scopes and replay protection.');
   console.log('Passed expense & alert sync replay, collisions, online-only guards, cross-device conflicts, stale revisions and restricted background access.');
   console.log('Passed primary storage, login, export, stale writes, failure handling, logout and bank alerts.');

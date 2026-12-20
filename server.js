@@ -111,12 +111,12 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 5_000_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 5_000_000) {
+    if (size > limit) {
       throw new AppError('BODY_TOO_LARGE', 'Request body is too large.', 413);
     }
     chunks.push(chunk);
@@ -258,6 +258,9 @@ function validateImportedState(data) {
       throw new AppError('INVALID_BACKUP', 'The backup contains an invalid transaction.', 400);
     }
     transactionIds.add(transaction.id);
+    if (transaction.paymentOverride && (typeof transaction.paymentOverride.applied !== 'object' || !transaction.paymentOverride.applied ||
+        transaction.paymentOverride.applied.categoryId!==transaction.categoryId || transaction.paymentOverride.applied.period!==transaction.budgetPeriod))
+      throw new AppError('INVALID_BACKUP','Invalid bill settlement.');
     if ((transaction.unassignedReturn != null && typeof transaction.unassignedReturn !== 'boolean') ||
         (transaction.externalSaving != null && typeof transaction.externalSaving !== 'boolean') ||
         (transaction.unassignedReturn && (transaction.direction !== 'in' || !transaction.categoryId))) throw new AppError('INVALID_BACKUP', 'A return destination is invalid.');
@@ -320,6 +323,8 @@ function validateImportedState(data) {
       for (const spec of specs) if (!validSchedule(spec) || (spec.recurringAmountPaise != null && (!Number.isSafeInteger(spec.recurringAmountPaise) || spec.recurringAmountPaise < 0))) throw new AppError('INVALID_BACKUP', 'A saved schedule or priority is invalid.');
       validateOverflow(allocation.snapshot, specs);
       for (const funding of allocation.fundings) {
+        if (funding?.excludeArchived != null && (!Array.isArray(funding.excludeArchived) || funding.excludeArchived.some(id=>!categoryIds.has(id))))
+          throw new AppError('INVALID_BACKUP','Invalid funding exclusions.');
         if (!funding || !isValidDate(funding.date) || !funding.createdAt || Number.isNaN(Date.parse(funding.createdAt)) || !funding.amounts || typeof funding.amounts !== 'object') throw new AppError('INVALID_BACKUP', 'The funding history is invalid.');
         for (const [id, amount] of Object.entries(funding.amounts)) if (!specs.some(c => c.id === id) || !Number.isSafeInteger(amount) || amount < 0) throw new AppError('INVALID_BACKUP', 'A funding amount is invalid.');
       }
@@ -373,7 +378,7 @@ function stateResponse(store, extra = {}, period = budgetPeriodOf(store.get())) 
   state.derived.alerts = deriveAlerts(raw);
   // A lost acknowledgement can leave a committed row in the phone queue.
   // Expose IDs, never the receipt digests, so previews don't count it twice.
-  state.syncedEntryIds = Object.keys(raw.expenseReceipts || {});
+  state.syncedEntryIds = [...Object.keys(raw.expenseReceipts || {}), ...Object.keys(raw.alertActionReceipts || {})];
   delete state.expenseReceipts;
   delete state.alertActionReceipts;
   delete state.pendingAlerts;
@@ -387,8 +392,14 @@ function settleFromTransaction(state, transaction, body) {
   const category = state.categories.find(c => c.id === transaction.categoryId);
   if (!category || !['bill', 'loan'].includes(categoryType(category))) return;
   const period = transaction.budgetPeriod || transaction.date.slice(0, 7);
-  settleBill(state, category.id, {period, settled: body.settleBill,
+  const prior = state.billOverrides?.find(b=>b.categoryId===category.id && b.period===period);
+  if (body.settleBill===false && !prior?.settled) return;
+  const applied = settleBill(state, category.id, {period, settled: body.settleBill,
     amountPaise: body.settleBill ? Math.max(0, paymentTotal(state, category.id, period)) : undefined});
+  if (body.settleBill) transaction.paymentOverride = {
+    previous:transaction.paymentOverride ? transaction.paymentOverride.previous : prior || null,
+    applied:structuredClone(applied)
+  };
 }
 
 async function handleSetup(store, body) {
@@ -491,7 +502,7 @@ async function syncExpense(store, body, res, typed = false) {
     if (date > todayString() || period !== budgetPeriodOf(state) || period !== budgetPeriodOf(state,date))
       throw new AppError('CYCLE_CHANGED','The budget cycle changed. Review this move before entering it again.');
     for (const bucket of [fromCategoryId, toCategoryId]) {
-      if (bucket !== null && !state.categories.some(c => c.id === bucket && !c.archived))
+      if (bucket !== null && !state.categories.some(c => c.id === bucket && (!c.archived || bucket === fromCategoryId)))
         throw new AppError('INVALID_INPUT','A bucket for this move is unavailable.');
     }
     if (note != null && typeof note !== 'string') throw new AppError('INVALID_INPUT','Invalid move note.');
@@ -556,7 +567,7 @@ async function syncAlertAction(store, body, res) {
       throw new AppError('ALREADY_REVIEWED', 'This alert was already confirmed on another device.', 400);
     }
     if (existing && existing.status === 'pending') {
-      dismissAlert(state, alertId, { reason: payload?.reason || '' });
+      dismissAlert(state, alertId, { reason: payload?.reason || '', reviewKey:payload?.reviewKey });
       mutated = true;
     }
   } else if (action === 'undo') {
@@ -567,7 +578,7 @@ async function syncAlertAction(store, body, res) {
       if (tx?.startsCycle) {
         throw new AppError('ONLINE_REQUIRED', 'Undoing a salary cycle start requires an online connection.', 400);
       }
-      undoAlert(state, alertId);
+      undoAlert(state, alertId, payload);
       mutated = true;
     }
   } else if (action === 'confirm-ready') {
@@ -576,19 +587,19 @@ async function syncAlertAction(store, body, res) {
     }
     const pendingMatch = (state.pendingAlerts || []).some((a) => a.status === 'pending' && alertIds.includes(a.id));
     if (pendingMatch) {
-      confirmReadyAlerts(state, alertIds);
+      confirmReadyAlerts(state, alertIds, payload.reviewKey);
       mutated = true;
     }
   } else if (action === 'undo-batch') {
     if (!Array.isArray(alertIds) || alertIds.length === 0) {
       throw new AppError('INVALID_INPUT', 'Alert IDs are required.');
     }
-    const reviewed = (state.pendingAlerts || []).filter((a) => a.status !== 'pending' && alertIds.includes(a.id));
+    const reviewed = (state.pendingAlerts || []).filter((a) => a.status !== 'pending' && alertIds.includes(a.id) && (!payload.expectedReview || a.reviewKey === payload.expectedReview));
     if (reviewed.some((a) => a.transactionId && state.transactions.find((t) => t.id === a.transactionId)?.startsCycle)) {
       throw new AppError('ONLINE_REQUIRED', 'Undoing a salary cycle start requires an online connection.', 400);
     }
     if (reviewed.length > 0) {
-      undoAlertBatch(state, alertIds);
+      undoAlertBatch(state, alertIds, payload.expectedReview);
       mutated = true;
     }
   }
@@ -601,6 +612,22 @@ async function syncAlertAction(store, body, res) {
   }
   if (mutated || !previous) await store.set(state);
   return sendJson(res, 200, { saved: id });
+}
+
+// The browser can lose a response after Neon committed. A retry after a
+// revision refresh must acknowledge the original entry, never append it again.
+function webReceipt(state, body, path) {
+  if (body.requestId == null) return null;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.requestId) ||
+      !body.ledger || body.ledger !== state.settings.createdAt)
+    throw new AppError('LEDGER_CHANGED','Ledger changed. Review this entry.');
+  const digest = createHash('sha256').update(JSON.stringify([path,body])).digest('hex');
+  const id = body.requestId;
+  state.expenseReceipts ||= {};
+  const previous = state.expenseReceipts[id];
+  if (previous && previous !== digest) throw new AppError('ID_REUSED','Entry ID already used.',409);
+  state.expenseReceipts[id] = digest;
+  return {id, replay:Boolean(previous)};
 }
 
 async function handleApi(req, res, url) {
@@ -680,7 +707,7 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'POST' && pathname === '/api/restore') {
-    const body = await readJson(req);
+    const body = await readJson(req, 32 * 1024 * 1024);
     const restored = validateImportedState(body);
     try {
       replayBudgets(restored);
@@ -707,8 +734,11 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/transactions') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
+    const receipt = webReceipt(state,body,pathname);
+    if (receipt?.replay) return sendJson(res,200,reply({transaction:state.transactions.find(t=>t.requestId===receipt.id)}));
     const transaction = body.adjustmentId ? classifyAdjustment(state, body.adjustmentId, body) : addTransaction(state, body);
-    settleFromTransaction(state, transaction, body);
+    if (receipt) transaction.requestId = receipt.id;
+    if (body.settleBill === true) settleFromTransaction(state, transaction, body);
     await store.set(state);
     return sendJson(res, 200, transaction.startsCycle ? stateResponse(store, { transaction }) : reply({ transaction }));
   }
@@ -843,7 +873,13 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/move') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
+    const receipt = webReceipt(state,body,pathname);
+    if (receipt?.replay) return sendJson(res,200,reply({move:state.moves.find(m=>m.requestId===receipt.id)}));
+    const current = budgetPeriodOf(state);
+    if (body.period && body.period !== current && (receipt || body.period !== shiftPeriod(current)))
+      throw new AppError('CYCLE_CHANGED','Switch to the current cycle and review this move.');
     const move = moveBetweenEnvelopes(state, body);
+    if (receipt) move.requestId = receipt.id;
     await store.set(state);
     return sendJson(res, 200, reply({ move }));
   }
@@ -898,7 +934,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/alerts/confirm-ready') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
-    const result = confirmReadyAlerts(state, body.alertIds);
+    const result = confirmReadyAlerts(state, body.alertIds, body.reviewKey);
     await store.set(state);
     return sendJson(res, 200, reply({ confirmedIds: result.confirmedIds, count: result.count }));
   }
@@ -906,7 +942,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/alerts/undo-batch') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
-    const result = undoAlertBatch(state, body.alertIds);
+    const result = undoAlertBatch(state, body.alertIds, body.expectedReview);
     await store.set(state);
     return sendJson(res, 200, result.startsCycle ? stateResponse(store, result) : reply(result));
   }
@@ -936,7 +972,7 @@ async function handleApi(req, res, url) {
   const alertUndoMatch = pathname.match(/^\/api\/alerts\/([^/]+)\/undo$/);
   if (alertUndoMatch && req.method === 'POST') {
     const state = structuredClone(store.get());
-    const result = undoAlert(state, alertUndoMatch[1]);
+    const result = undoAlert(state, alertUndoMatch[1], await readJson(req));
     await store.set(state);
     return sendJson(
       res,
@@ -949,7 +985,13 @@ async function handleApi(req, res, url) {
 }
 
 async function serveStatic(req, res, pathname) {
-  let relative = pathname === '/' ? '/index.html' : pathname;
+  // Share only the two browser-safe calculation modules with the client.
+  if (pathname === '/lib/domain.js' || pathname === '/lib/budget.js') {
+    const source = await readFile(path.join(ROOT, pathname));
+    res.writeHead(200,{'content-type':MIME['.js'],'cache-control':'no-cache'});
+    return res.end(source);
+  }
+  let relative = pathname === '/' ? '/index.html' : pathname === '/public/schedule.js' ? '/schedule.js' : pathname;
   if (relative.includes('\0')) {
     return sendJson(res, 400, { error: 'Bad path.' });
   }

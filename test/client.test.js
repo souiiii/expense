@@ -1,3 +1,4 @@
+import {clientState as calculateLedger, restorePaymentOverride} from '../lib/domain.js';
 import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,10 +7,10 @@ import {createState} from '../lib/seed.js';
 import {clientState, addTransaction, moveBetweenEnvelopes} from '../lib/domain.js';
 import {readFileSync} from 'node:fs';
 
-const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/, '').replace(/init\(\);\s*$/,'');
+const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm, '').replace(/init\(\);\s*$/,'');
 function client(payload, mobileStore){
  const nodes={'#modal-root':{innerHTML:''}};
- const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{KhaataExpenses:mobileStore,addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
+ const context=vm.createContext({calculateLedger,restorePaymentOverride,splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{KhaataExpenses:mobileStore,addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
  vm.runInContext(source,context);
  return context;
 }

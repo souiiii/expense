@@ -1,3 +1,4 @@
+import {clientState as calculateLedger, restorePaymentOverride} from '../lib/domain.js';
 import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from './schedule.js';
 
 const app = {
@@ -313,6 +314,7 @@ function mobileRowToOp(row) {
     if (row.action === 'dismiss') {
       return {
         kind: 'alert_dismiss',
+        reviewKey:row.payload?.reviewKey,
         id: row.id,
         alertId: row.alertId,
         reason: row.payload?.reason || '',
@@ -322,6 +324,7 @@ function mobileRowToOp(row) {
     if (row.action === 'undo') {
       return {
         kind: 'alert_undo',
+        expectedReview:row.payload?.expectedReview,
         id: row.id,
         alertId: row.alertId,
         createdAt: new Date(row.queuedAt || Date.now()).toISOString()
@@ -330,6 +333,7 @@ function mobileRowToOp(row) {
     if (row.action === 'confirm-ready') {
       return {
         kind: 'alert_confirm_ready',
+        reviewKey:row.payload?.reviewKey,
         id: row.id,
         alertIds: row.alertIds || [],
         createdAt: new Date(row.queuedAt || Date.now()).toISOString()
@@ -338,6 +342,7 @@ function mobileRowToOp(row) {
     if (row.action === 'undo-batch') {
       return {
         kind: 'alert_undo_batch',
+        expectedReview:row.payload?.expectedReview,
         id: row.id,
         alertIds: row.alertIds || [],
         createdAt: new Date(row.queuedAt || Date.now()).toISOString()
@@ -351,6 +356,7 @@ function mobileRowToOp(row) {
     kind: 'tx_add',
     id: row.id,
     txKind: row.kind || 'expense',
+    periodPinned: row.periodPinned,
     direction: row.direction || 'out',
     settleBill: row.settleBill === true,
     amountPaise: row.amountPaise,
@@ -363,114 +369,28 @@ function mobileRowToOp(row) {
   };
 }
 
-function applyTxDelta(view, { amountPaise, direction, txKind, categoryId, date, budgetPeriod, description, notes, id, createdAt, settleBill = false, skipTxRow = false, revert = false }) {
-  const delta = direction === 'in' ? amountPaise : -amountPaise;
-  const period = budgetPeriod || cycleOf(date || today(), view.settings);
-  if (view.derived.period === view.derived.currentPeriod || period <= view.derived.period) {
-    view.derived.bankBalancePaise += delta;
+// Project journal entries, then replay the same rules as the server once.
+function applyTxDelta(view, {amountPaise,direction,txKind,categoryId,date,budgetPeriod,periodPinned,description,notes,id,createdAt,settleBill}) {
+  const c = view.categories.find(c=>c.id===categoryId);
+  const day = date || today();
+  const period = periodPinned === false || !budgetPeriod
+    ? paymentPeriodFor(day,direction==='out' ? c : null,view.settings) : budgetPeriod;
+  view.transactions.unshift({
+    id:'pending_' + id, date:day, budgetPeriod:period, description:description || 'Pending entry',
+    amountPaise,direction,kind:txKind,categoryId:categoryId || null,notes:notes || '',
+    unassignedReturn:Boolean(direction==='in' && c?.archived),
+    externalSaving:Boolean(c && txKind==='transfer' && type(c)==='saving'),
+    createdAt:createdAt || new Date().toISOString(), _pending:true
+  });
+  if (settleBill && direction==='out' && c && ['bill','loan'].includes(type(c))) {
+    view.billOverrides ||= [];
+    const match = b=>b.categoryId===categoryId && b.period===period;
+    const openingPaidPaise = view.billOverrides.find(match)?.openingPaidPaise || 0;
+    const paid = view.transactions.filter(t=>t.categoryId===categoryId && (t.budgetPeriod || cycleOf(t.date,view.settings))===period)
+      .reduce((n,t)=>n+(t.direction==='out'?t.amountPaise:-t.amountPaise),openingPaidPaise);
+    view.billOverrides = view.billOverrides.filter(b=>!match(b));
+    view.billOverrides.push({categoryId,period,openingPaidPaise,settled:true,amountPaise:Math.max(0,paid),paidAtSettlement:paid,date:today()});
   }
-  const c = categoryId ? view.categories.find(x => x.id === categoryId) : null;
-  const unassignedReturn = direction === 'in' && c?.archived;
-  const current = view.derived.period === view.derived.currentPeriod;
-  const inView = current || period <= view.derived.period;
-  if (!inView) return;
-  if (c && !unassignedReturn) {
-    if (period <= view.derived.period) c.balancePaise += delta;
-    else if (view.derived.safety) view.derived.safety.futureReservedPaise = (view.derived.safety.futureReservedPaise || 0) + delta;
-  } else {
-    view.derived.unallocatedPaise += delta;
-  }
-  if (c && txKind === 'transfer' && type(c) === 'saving') {
-    c.externalSavedPaise = (c.externalSavedPaise ?? c.openingSavedPaise ?? 0) - delta;
-  }
-  const outgoing = revert ? direction === 'in' : direction === 'out';
-  const signedAmount = revert ? -amountPaise : amountPaise;
-  if (txKind === 'transfer' && type(c || {}) === 'investment') {
-    const list = view.derived.investments || [];
-    const inv = list.find(i => i.categoryId === categoryId);
-    if (inv) {
-      inv[outgoing ? 'putInPaise' : 'tookOutPaise'] += signedAmount;
-      inv.netInvestedPaise = Math.max(0, inv.openingCostPaise + inv.putInPaise - inv.tookOutPaise);
-      inv.worthStale = inv.worthPaise != null;
-      inv.gainPaise = null;
-      const known = list.filter(i => i.gainPaise != null);
-      const valued = list.filter(i => i.worthPaise != null && !i.worthStale);
-      Object.assign(view.derived.investmentTotals, {
-        estimatedWorthPaise:list.reduce((n,i)=>n+(i.worthPaise ?? (i.historyComplete ? i.netInvestedPaise : 0)),0),
-        gainPaise:known.length ? known.reduce((n,i)=>n+i.gainPaise,0) : null,
-        valuedCount:valued.length, worthComplete:valued.length===list.length,
-        gainCount:known.length, gainComplete:known.length===list.length
-      });
-    }
-  }
-  const summary = view.derived.summary;
-  if (cycleOf(date || today(),view.settings) === view.derived.period) {
-    summary.transactionCount += revert ? -1 : 1;
-    if (txKind === 'income') summary.incomePaise += delta;
-    if (txKind === 'expense') {
-      summary[outgoing ? 'grossSpentPaise' : 'refundedPaise'] += signedAmount;
-      summary.spentPaise -= delta;
-      summary.spentByCategory[categoryId] = (summary.spentByCategory[categoryId] || 0) - delta;
-    }
-    if (txKind === 'transfer') {
-      summary.investedPaise -= delta;
-      summary[c && type(c) === 'loan' ? 'loanPaidPaise' : 'savedPaise'] -= delta;
-      summary.transferredByCategory[categoryId] = (summary.transferredByCategory[categoryId] || 0) - delta;
-    }
-  }
-  if (c && period === view.derived.period) {
-    const cm = view.derived.commitments?.find(i => i.categoryId === categoryId);
-    if (cm && type(c) !== 'saving' && (type(c) !== 'investment' || outgoing)) {
-      cm.paidPaise -= delta;
-      cm.remainingPaise = settleBill ? 0 : Math.max(0, cm.targetPaise - Math.max(0, cm.paidPaise));
-      if (!cm.remainingPaise && (cm.targetPaise > 0 || settleBill)) cm.status = 'done';
-      else if (cm.remainingPaise > 0) cm.status = cm.paidPaise > 0 ? 'partial' : 'due';
-    }
-  }
-  if (!skipTxRow && Array.isArray(view.transactions)) {
-    view.transactions.unshift({
-      id: `pending_${id}`,
-      date: date || today(),
-      budgetPeriod: period,
-      description: description || 'Pending entry',
-      amountPaise,
-      direction,
-      kind: txKind || 'expense',
-      unassignedReturn: Boolean(unassignedReturn),
-      externalSaving: Boolean(c && txKind==='transfer' && type(c)==='saving'),
-      categoryId: categoryId || null,
-      notes: notes || '',
-      createdAt: createdAt || new Date().toISOString(),
-      _pending: true
-    });
-  }
-}
-
-function recalcSafety(view) {
-  const s = view.derived?.safety;
-  if (!s) return;
-  const categories = view.categories || [];
-  const commitments = view.derived.commitments || [];
-  const bank = view.derived.bankBalancePaise;
-  const futureReserved = s.futureReservedPaise || 0;
-  const positive = categories.reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
-  const spending = categories.filter(c => type(c) === 'spending').reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
-  const reserved = categories.filter(c => type(c) !== 'spending').reduce((n, c) => {
-    const cm = commitments.find(i => i.categoryId === c.id);
-    return n + Math.max(0, c.balancePaise, ['bill', 'loan'].includes(type(c)) ? (cm?.remainingPaise || 0) + (cm?.overduePaise || 0) : 0);
-  }, futureReserved) + (s.upcomingBillGapPaise || 0);
-  const purchaseReserve = categories.filter(c => type(c) === 'spending' && !(c.includeInDailyGuide ?? !c.rollover))
-    .reduce((n, c) => n + Math.max(0, c.balancePaise), 0);
-  const safeToSpendPaise = Math.max(0, Math.min(spending, bank - reserved));
-  const dailyBudgetPaise = Math.max(0, Math.min(spending - purchaseReserve, bank - reserved - purchaseReserve));
-  const assignedReserve = categories.filter(c => type(c) !== 'spending').reduce((n, c) => n + Math.max(0, c.balancePaise), futureReserved);
-  s.safeToSpendPaise = safeToSpendPaise;
-  s.reservedPaise = assignedReserve;
-  s.protectedPaise = reserved;
-  s.purchaseReservePaise = purchaseReserve;
-  s.dailyBudgetPaise = dailyBudgetPaise;
-  s.dailyPaise = s.daysToPayday ? Math.floor(dailyBudgetPaise / s.daysToPayday) : null;
-  s.uncoveredPaise = Math.max(0, positive + futureReserved - bank);
 }
 
 function recalcAlertDerived(alerts) {
@@ -488,28 +408,12 @@ function applyOptimisticOp(view, op) {
   if (op.kind === 'tx_delete') {
     const idx = view.transactions.findIndex(t => t.id === op.txId);
     if (idx === -1) return;
-    const [tx] = view.transactions.splice(idx, 1);
-    const reverseDir = tx.direction === 'in' ? 'out' : 'in';
-    applyTxDelta(view, {
-      amountPaise: tx.amountPaise,
-      direction: reverseDir,
-      txKind: tx.kind,
-      categoryId: tx.categoryId,
-      date: tx.date,
-      budgetPeriod: tx.budgetPeriod,
-      skipTxRow: true,
-      revert: true
-    });
+    restorePaymentOverride(view,view.transactions[idx]);
+    view.transactions.splice(idx,1);
     return;
   }
   if (op.kind === 'move') {
     if (op.period && op.period !== view.derived.period) return;
-    const from = op.fromCategoryId ? view.categories.find(c => c.id === op.fromCategoryId) : null;
-    const to = op.toCategoryId ? view.categories.find(c => c.id === op.toCategoryId) : null;
-    if (from) from.balancePaise -= op.amountPaise;
-    else view.derived.unallocatedPaise -= op.amountPaise;
-    if (to) to.balancePaise += op.amountPaise;
-    else view.derived.unallocatedPaise += op.amountPaise;
     view.moves.unshift({
       id: `pending_${op.id}`,
       fromCategoryId: op.fromCategoryId || null,
@@ -535,8 +439,12 @@ function applyOptimisticOp(view, op) {
     const description = p.description ?? alert.description;
     const date = p.date ?? alert.date;
     const categoryId = map.kind === 'income' ? null : (p.categoryId ?? alert.suggestedCategoryId ?? null);
+    const billPeriod = p.budgetPeriod || paymentPeriodFor(date,view.categories.find(c=>c.id===categoryId),view.settings);
+    const previous = view.billOverrides?.find(b=>b.categoryId===categoryId && b.period===billPeriod);
     alerts.reviewed.unshift({
       ...alert,
+      settledBillBackup:p.settleBill ? {categoryId,period:billPeriod,previous} : null,
+      reviewKey:p.reviewKey || op.reviewKey,
       status: 'confirmed',
       reviewedAt: op.createdAt || new Date().toISOString(),
       transactionId: `pending_${op.id}`,
@@ -567,6 +475,7 @@ function applyOptimisticOp(view, op) {
     alerts.reviewed.unshift({
       ...alert,
       status: 'dismissed',
+      reviewKey:op.reviewKey,
       reviewedAt: op.createdAt || new Date().toISOString(),
       dismissReason: op.reason || null,
       _pending: true
@@ -577,9 +486,10 @@ function applyOptimisticOp(view, op) {
   if (op.kind === 'alert_undo') {
     const idx = alerts.reviewed.findIndex(a => a.id === op.alertId);
     if (idx === -1) return;
+    const target = alerts.reviewed[idx];
+    if (op.expectedReview && (target.reviewKey || target.reviewedAt) !== op.expectedReview) return;
     const [alert] = alerts.reviewed.splice(idx, 1);
     const wasConfirmed = alert.status === 'confirmed';
-    const sum = alert.confirmedSummary;
     const txId = alert.transactionId;
     alerts.pending.unshift({
       ...alert,
@@ -594,27 +504,12 @@ function applyOptimisticOp(view, op) {
     if (wasConfirmed) {
       const txIdx = txId ? view.transactions.findIndex(t => t.id === txId) : -1;
       if (txIdx !== -1) {
-        const [tx] = view.transactions.splice(txIdx, 1);
-        applyTxDelta(view, {
-          amountPaise: tx.amountPaise,
-          direction: tx.direction === 'in' ? 'out' : 'in',
-          txKind: tx.kind,
-          categoryId: tx.categoryId,
-          date: tx.date,
-          budgetPeriod: tx.budgetPeriod,
-          skipTxRow: true,
-          revert: true
-        });
-      } else if (sum) {
-        applyTxDelta(view, {
-          amountPaise: sum.amountPaise,
-          direction: sum.direction === 'in' ? 'out' : 'in',
-          txKind: sum.kind,
-          categoryId: sum.categoryId,
-          date: sum.date,
-          skipTxRow: true,
-          revert: true
-        });
+        view.transactions.splice(txIdx,1);
+        if (alert.settledBillBackup) {
+          const {categoryId,period,previous}=alert.settledBillBackup;
+          view.billOverrides=(view.billOverrides||[]).filter(b=>b.categoryId!==categoryId || b.period!==period);
+          if (previous) view.billOverrides.push(previous);
+        }
       }
     }
     return;
@@ -626,6 +521,7 @@ function applyOptimisticOp(view, op) {
         applyOptimisticOp(view, {
           kind: 'alert_confirm',
           id: `${op.id}_${alertId}`,
+          reviewKey:op.reviewKey,
           alertId,
           payload: {
             txType: found.suggestedType,
@@ -642,7 +538,7 @@ function applyOptimisticOp(view, op) {
   }
   if (op.kind === 'alert_undo_batch') {
     for (const alertId of op.alertIds || []) {
-      applyOptimisticOp(view, { kind: 'alert_undo', id: `${op.id}_${alertId}`, alertId, createdAt: op.createdAt });
+      applyOptimisticOp(view, { kind: 'alert_undo', expectedReview:op.expectedReview, id: `${op.id}_${alertId}`, alertId, createdAt: op.createdAt });
     }
   }
 }
@@ -651,15 +547,15 @@ function collectActiveOps(base) {
   const ops = [];
   const activeMobileIds = new Set(base.syncedEntryIds || []);
   for (const row of safeWaitingExpenses()) {
-    if (row.error || activeMobileIds.has(row.id)) continue;
+    if (row.error || activeMobileIds.has(row.id) || (row.ledger && row.ledger !== base.settings.createdAt)) continue;
     activeMobileIds.add(row.id);
     ops.push(mobileRowToOp(row));
   }
   for (const row of recentlySyncedMobileOps) {
-    if (!activeMobileIds.has(row.id)) ops.push(mobileRowToOp(row));
+    if (!activeMobileIds.has(row.id) && (!row.ledger || row.ledger === base.settings.createdAt)) ops.push(mobileRowToOp(row));
   }
   for (const item of webOutbox) {
-    if (item.status !== 'error' && item.op) ops.push(item.op);
+    if (item.status !== 'error' && item.op && !activeMobileIds.has(item.body?.requestId)) ops.push(item.op);
   }
   return ops;
 }
@@ -667,30 +563,25 @@ function collectActiveOps(base) {
 function projectState(base) {
   if (!base) return null;
   const ops = collectActiveOps(base);
-  if (!ops.length) return base;
+  const staleDay = base.settings?.asOf && base.settings.asOf < today();
+  if (!ops.length && !staleDay) return base;
   const view = JSON.parse(JSON.stringify(base));
+  if (staleDay) view.settings.asOf = today();
   for (const op of ops) applyOptimisticOp(view, op);
-  // Moving funded savings out of the bank must not count the same savings twice.
-  const {period, commitments} = view.derived;
-  const inCycle = row => (row.budgetPeriod || cycleOf(row.date,view.settings)) === period;
-  for (const cm of commitments || []) {
-    if (cm.type !== 'saving') continue;
-    const id = cm.categoryId;
-    const moves = view.moves.filter(m => (m.fromCategoryId === id || m.toCategoryId === id) && inCycle(m));
-    const transfers = view.transactions.filter(t => t.categoryId === id && inCycle(t));
-    if (![...moves,...transfers].some(row => row._pending)) continue;
-    const assigned = moves.reduce((n,m) => n + (m.toCategoryId === id ? 1 : -1)*m.amountPaise,cm.fundedPaise);
-    const saved = transfers.reduce((n,t) => n + (t.direction === 'out' ? 1 : -1)*t.amountPaise,0);
-    cm.paidPaise = Math.max(0,assigned,saved);
-    const c = view.categories.find(c => c.id === id);
-    const atGoal = c?.capPaise != null && c.balancePaise >= c.capPaise && cm.paidPaise < cm.targetPaise;
-    cm.remainingPaise = atGoal ? 0 : Math.max(0,cm.targetPaise - cm.paidPaise);
-    cm.extraPaise = Math.max(0,cm.paidPaise - cm.targetPaise);
-    cm.progress = cm.targetPaise ? Math.min(1,cm.paidPaise/cm.targetPaise) : 0;
-    cm.status = atGoal ? 'at-goal' : !cm.targetPaise ? 'no-target' : !cm.remainingPaise ? 'done' : cm.afterDivision ? 'not-in-division' : cm.paidPaise ? 'partial' : 'due';
+  const alerts = view.derived.alerts;
+  const projected = calculateLedger(view,view.derived.period);
+  if (alerts) {
+    for (const a of alerts.pending) {
+      a.possibleDuplicates = (a.possibleDuplicates || []).filter(d=>d.source!=='pending' || alerts.pending.some(p=>p.id===d.id));
+      for (const t of projected.transactions) {
+        if (!t._pending || t.direction!==a.direction || t.amountPaise!==a.amountPaise ||
+            Math.abs(Date.parse(t.date)-Date.parse(a.date))>86400000) continue;
+        a.possibleDuplicates.push({id:t.id,description:t.description,date:t.date,categoryId:t.categoryId,source:'queued'});
+      }
+    }
+    projected.derived.alerts=alerts;
   }
-  recalcSafety(view);
-  return view;
+  return projected;
 }
 
 function setServerState(state, { clearRecentMobile = false, clearRecentCount = null } = {}) {
@@ -865,6 +756,9 @@ function openSyncStatus() {
 }
 
 function enqueueWebOp({ label, detail = '', path, method = 'POST', body, op }) {
+  if (method === 'POST' && (path==='/api/transactions' || path==='/api/move')) {
+    body = {...body,requestId:crypto.randomUUID(),ledger:app.data.settings.createdAt};
+  }
   const id = `w_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const item = {
     id,
@@ -882,7 +776,7 @@ function enqueueWebOp({ label, detail = '', path, method = 'POST', body, op }) {
   webOutbox.push(item);
   reprojectAndRender();
   void drainWebOutbox().then(() => {
-    if (webOutbox.some(x => x.status === 'queued') && !offlineView) void drainWebOutbox();
+    if (app.data && webOutbox.some(x => x.status === 'queued') && !offlineView) void drainWebOutbox();
   });
   return item;
 }
@@ -916,11 +810,12 @@ function drainWebOutbox() {
           if (app.modal && $('#modal-root .sync-hero')) openSyncStatus();
         }
       } catch (err) {
+        if (!app.data) { next.status='queued'; break; }
         const msg = err?.message || 'Sync failed.';
         const isStale = /changed on another device/i.test(msg);
         const isOfflineErr = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
           err instanceof TypeError || /Failed to fetch|NetworkError|Could not load|Save could not be confirmed/i.test(msg);
-        if (isStale && !retriedStale) {
+        if (isStale && !retriedStale && next.body?.requestId) {
           retriedStale = true;
           next.status = 'queued';
           try {
@@ -1041,6 +936,12 @@ function saveMobileAlertAction({ action, alertId, alertIds, payload = {}, label,
 }
 
 function dispatchAlertAction({ action, alertId, alertIds, payload = {}, path, body = {}, label, detail, op }) {
+  if (['confirm','dismiss','confirm-ready'].includes(action)) {
+    const reviewKey = payload.reviewKey || crypto.randomUUID();
+    payload = {...payload,reviewKey};
+    body = {...body,reviewKey};
+    op = {...op,reviewKey};
+  }
   if (mobileStore) {
     if (saveMobileAlertAction({ action, alertId, alertIds, payload, label, detail })) {
       return 'mobile';
@@ -1080,7 +981,7 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
     if (deviceGate('expired')) throw new Error('Unlock Khaata to continue.');
     serverState = null;
     app.data = null;
-    webOutbox = [];
+    for (const item of webOutbox) if(item.status==='syncing') item.status='queued';
     app.dirty = app.modal = false;
     clearTimeout(modalCloseTimer);
     modalCloseTimer = null;
@@ -1137,7 +1038,13 @@ async function refresh() {
 }
 
 async function change(path, body, method = 'POST') {
-  if (['/api/setup', '/api/reset', '/api/restore'].includes(path) && (safeWaitingExpenses().length || webOutbox.length))
+  if (['/api/reconcile','/api/allocate','/api/plan','/api/bucket-types'].includes(path) ||
+      path.startsWith('/api/savings/') || path.startsWith('/api/bills/') || path.startsWith('/api/investments/') ||
+      path.startsWith('/api/allocations/') || body?.salaryPeriod) {
+    if (waitingExpenses().length || refreshNeeded && mobileStore)
+      throw new Error('Finish syncing your phone and refresh before changing balances or the plan.');
+  }
+  if (['/api/setup', '/api/reset', '/api/restore'].includes(path) && (waitingExpenses().length || webOutbox.length || mobileAlertStatus()?.queuedCount))
     throw new Error('Sync or review pending changes before replacing your ledger.');
   await flushWebOutbox();
   const response = await api(path, { method, body });
@@ -1497,6 +1404,8 @@ function notice() {
   if (!preview && s.awaitingSalary) notes.push(banner('Waiting for salary. This cycle stays open until you record your pay.', 'salary', 'Salary received'));
   if (preview) notes.push(banner(`Planning ahead for ${month}. Reservations stay separate from this cycle’s spending.`, 'this-month', 'Back to this cycle', 'quiet'));
   if (s.uncoveredPaise > 0) notes.push(banner(`Cover ${money(s.uncoveredPaise)} of overspending to balance your buckets.`, 'move', 'Move money', 'danger'));
+  const paused = app.data.categories.find(c=>c.archived && c.balancePaise>0);
+  if (paused) notes.push(banner(money(paused.balancePaise)+' remains in paused '+esc(paused.name)+'.','move','Move money','warn','data-from="'+esc(paused.id)+'"'));
   const needsFunding = !d.allocation || d.allocation.remainingPaise > 0;
   if (needsFunding) {
     const amount = d.unallocatedPaise;
@@ -1801,7 +1710,7 @@ function wealthView() {
       ${readyCash()}
       <div class="wealth-grid">
         <section class="panel holdings">
-          <span class="section-kicker">• Combined net worth</span>
+          <span class="section-kicker">• Savings and holdings</span>
           <h2>Combined value${w.complete ? '' : ' · estimate'}</h2>
           <div class="holdings-main">
             <div class="ring" style="--portion:${share}%;--characters:${money(w.total).length};${w.total ? '' : 'background:rgba(251,245,230,0.2)'}"><strong>${moneyHtml(w.total)}</strong></div>
@@ -1818,7 +1727,7 @@ function wealthView() {
           </div>
           <div class="between stat"><span>${d.investmentTotals.gainComplete ? 'Investment gain / loss' : 'Known gain / loss'}</span>
             <strong class="${gain < 0 ? 'negative' : 'positive'}">${gain == null ? '—' : (gain > 0 ? '+' : '') + money(gain)}</strong></div>
-          ${!w.complete ? '<small>Includes last known values or recorded costs where available. Some holdings may be missing.</small>' : ''}
+          ${!w.complete ? '<small>Uses current values or net contributions where known. Refresh stale holdings for an accurate total.</small>' : ''}
         </section>
         <section class="panel savings-dossier">
           <div class="between">
@@ -1878,7 +1787,7 @@ function investmentView() {
             <strong>${tileMoney(totalCashWaiting)}</strong>
           </div>
           <div>
-            <span>Total invested (put in)</span>
+            <span>Net invested</span>
             <strong>${tileMoney(totalInvested)}</strong>
           </div>
           <div class="is-highlight">
@@ -1917,7 +1826,7 @@ function investmentView() {
                     <strong>${money(cashInBucket)}</strong>
                   </div>
                   <div class="investment-metric">
-                    <span>Total invested</span>
+                    <span>Net invested</span>
                     <strong>${money(investedPrincipal)}</strong>
                   </div>
                   <div class="investment-metric">
@@ -2035,7 +1944,7 @@ function planView() {
               <small>Changing a spending share adjusts the unlocked buckets to keep the total at 100%.</small>
             </div>
           </div>
-          <p class="hint plan-hint">Changes apply the next time you fund a cycle. New bills start when due. To adjust this cycle’s bill, open it in Overview.${s.paydayCycles ? ` Current cycle runs ${monthName(currentMonth())}.` : ''}</p>
+          <p class="hint plan-hint">Funding rules apply next cycle. Daily guide choices apply immediately. New bills start when due. To adjust this cycle’s bill, open it in Overview.${s.paydayCycles ? ` Current cycle runs ${monthName(currentMonth())}.` : ''}</p>
         </div>
       </div>
 
@@ -2193,8 +2102,8 @@ function priorityField(c = {}) {
 function planRuleSummary(c) {
   return [
     c.kind === 'flex' ? 'Self-adjusting % share' : ['bill', 'loan'].includes(c.type) ? `₹ per ${c.frequency || 'monthly'} payment` : 'Fixed ₹ / month',
-    c.rollover ? 'Rolls over unused cash' : 'Resets monthly',
-    c.capPaise != null ? `Cap ${money(c.capPaise)}` : '',
+    ['bill','loan'].includes(c.type) ? 'Carries unpaid amounts' : c.rollover ? 'Rolls over unused cash' : 'Resets monthly',
+    !['bill','loan'].includes(c.type) && c.capPaise != null ? `Cap ${money(c.capPaise)}` : '',
     c.dueDay ? `Due day ${c.dueDay}` : ''
   ].filter(Boolean).join(' · ');
 }
@@ -2251,7 +2160,7 @@ function planRow(c) {
                 </select>
               </label>` : ''}
             ${priorityField(c)}
-            ${amountField('Maximum bucket cap (optional)', 'cap', rupees(c.capPaise), false, 'No limit')}
+            <div ${['bill','loan'].includes(behavior)?'hidden':''}>${amountField('Funding cap (optional)', 'cap', rupees(c.capPaise), false, 'No limit')}</div>
             ${behavior === 'investment' ? amountField('Already invested before Khaata', 'openingCost', c.openingCostPaise ? rupees(c.openingCostPaise) : '', false, '0') : ''}
             ${behavior === 'saving' ? amountField('Opening external savings (before Khaata)', 'openingSaved', c.openingSavedPaise ? rupees(c.openingSavedPaise) : '', false, '0') : ''}
             ${['bill', 'loan'].includes(behavior) ? `
@@ -2263,7 +2172,7 @@ function planRow(c) {
           </div>
           <div class="plan-options-bar">
             <div class="plan-options-checks">
-              <label class="check">
+              <label class="check" ${['bill','loan'].includes(behavior)?'hidden':''}>
                 <input name="rollover" type="checkbox" ${c.rollover ? 'checked' : ''}>
                 Keep leftover cash for next cycle
               </label>
@@ -2773,9 +2682,9 @@ const behaviorHints = {
   spending: 'Splits the salary left after fixed commitments. Each bucket can count toward the daily guide.'
 };
 
-function openBucketType({ id, defaultKind } = {}) {
+function openBucketType({ id, defaultKind, behavior } = {}) {
   const bt = id ? findBucketType(id) : null;
-  const initialBehavior = bt?.behavior || (defaultKind === 'flex' ? 'spending' : 'investment');
+  const initialBehavior = bt?.behavior || behavior || (defaultKind === 'flex' ? 'spending' : 'investment');
   const isInitialFlex = initialBehavior === 'spending';
   const members = bt ? active().filter(c => catBucketTypeId(c) === bt.id) : [];
 
@@ -2818,12 +2727,12 @@ function openBucketType({ id, defaultKind } = {}) {
 
       <div class="bt-rules-box">
         <span class="eyebrow">Configurable Rules for ${esc(bt?.name || 'this bucket type')}</span>
-        <label class="check">
+        <label class="check" data-bt-roll ${['bill','loan'].includes(initialBehavior)?'hidden':''}>
           <input name="defaultRollover" type="checkbox" ${(bt ? bt.defaultRollover : ['saving', 'investment'].includes(initialBehavior)) ? 'checked' : ''}>
           <span><strong>Roll over unused cash to next cycle</strong> (if unchecked, resets each month)</span>
         </label>
         <div class="form-grid">
-          ${amountField('Default maximum cap (optional)', 'defaultCap', rupees(bt?.defaultCapPaise), false, 'No limit')}
+          <div data-bt-cap ${['bill','loan'].includes(initialBehavior)?'hidden':''}>${amountField('Default funding cap', 'defaultCap', rupees(bt?.defaultCapPaise), false, 'No limit')}</div>
           <label class="field">
             <span>Funding priority when cash is short</span>
             <select name="priority">
@@ -2846,7 +2755,7 @@ function openBucketType({ id, defaultKind } = {}) {
         </label>
         ${bt && members.length ? `
           <label class="check highlight-check">
-            <input name="applyToExisting" type="checkbox" checked>
+            <input name="applyToExisting" type="checkbox">
             <span>Apply these rules to all ${members.length} existing bucket${members.length === 1 ? '' : 's'} in ${esc(bt.name)}</span>
           </label>` : ''}
       </div>
@@ -2885,7 +2794,11 @@ function openBucketType({ id, defaultKind } = {}) {
 
 function openQuickAddBucket(preferredTypeId) {
   const bts = bucketTypes();
-  const initialBt = findBucketType(preferredTypeId) || bts.find(bt => bt.behavior === 'investment') || bts[0];
+  const initialBt = bts.find(bt => bt.id === preferredTypeId && (!['spending','investment','saving'].includes(preferredTypeId) || bt.behavior===preferredTypeId)) || bts.find(bt => bt.behavior === (preferredTypeId || 'investment')) || (!preferredTypeId && bts[0]);
+  if (!initialBt && preferredTypeId) {
+    toast('Create a bucket type for this goal first.');
+    return openBucketType({defaultKind:preferredTypeId==='spending'?'flex':'fixed',behavior:preferredTypeId});
+  }
   const isFlex = initialBt?.kind === 'flex';
 
   modal(
@@ -2922,12 +2835,12 @@ function openQuickAddBucket(preferredTypeId) {
       </div>
       <div class="bt-rules-box">
         <span class="eyebrow">Bucket Rules (pre-filled from Bucket Type)</span>
-        <label class="check">
+        <label class="check" data-quick-roll ${['bill','loan'].includes(initialBt?.behavior)?'hidden':''}>
           <input name="rollover" type="checkbox" ${initialBt?.defaultRollover ? 'checked' : ''}>
           <span>Keep leftover cash for next cycle</span>
         </label>
         ${priorityField()}
-        ${amountField('Maximum bucket cap (optional)', 'cap', rupees(initialBt?.defaultCapPaise), false, 'No limit')}
+        <div data-quick-cap ${['bill','loan'].includes(initialBt?.behavior)?'hidden':''}>${amountField('Funding cap (optional)', 'cap', rupees(initialBt?.defaultCapPaise), false, 'No limit')}</div>
         <div data-quick-schedule ${['bill', 'loan'].includes(initialBt?.behavior) ? '' : 'hidden'}>${billScheduleFields()}</div>
         <label class="check" data-quick-daily ${isFlex ? '' : 'hidden'}><input name="includeInDailyGuide" type="checkbox" ${!initialBt?.defaultRollover ? 'checked' : ''}>Include in daily spending guide</label>
         <label class="field" data-quick-dueday ${['bill', 'loan'].includes(initialBt?.behavior) ? '' : 'hidden'}>
@@ -3262,7 +3175,7 @@ function openFunding() {
 
 function openMove(toId, fromId, amount) {
   const d = app.data.derived;
-  const positives = active().filter(c => c.balancePaise > 0);
+  const positives = app.data.categories.filter(c => c.balancePaise > 0);
   const sources = [
     ...(d.unallocatedPaise > 0 ? [{ id: '', name: 'Unassigned cash', balancePaise: d.unallocatedPaise }] : []),
     ...positives.filter(c => type(c) === 'spending'),
@@ -3273,7 +3186,7 @@ function openMove(toId, fromId, amount) {
     return;
   }
   const target = cat(toId);
-  const richestSpending = !fromId && target?.balancePaise < 0
+  const richestSpending = !fromId && d.unallocatedPaise<=0 && target?.balancePaise < 0
     ? [...positives.filter(c => type(c) === 'spending' && c.id !== toId)].sort((a, b) => b.balancePaise - a.balancePaise)[0]
     : null;
   const from = richestSpending || sources.find(c => c.id === fromId) || sources.find(c => c.id !== toId);
@@ -3331,10 +3244,20 @@ function updateMoveWarning() {
   const c = cat(f.elements.from.value);
   const amount = paise(f.elements.amount.value || 0);
   const warning = $('[data-move-warning]', f);
-  warning.hidden = !c || type(c) === 'spending';
-  warning.textContent = c
-    ? `Note: ${c.name} is a fixed commitment. Moving this money leaves ${money(c.balancePaise - amount)} set aside for ${['bill', 'loan'].includes(type(c)) ? 'this payment' : type(c) === 'investment' ? 'investing' : 'your savings goal'}.`
-    : '';
+  const dest = cat(f.elements.to.value);
+  const messages = [];
+  if (c && type(c)!=='spending') {
+    const left=c.balancePaise-amount;
+    const bill=app.data.derived.commitments.find(i=>i.categoryId===c.id && ['bill','loan'].includes(i.type));
+    messages.push(money(left)+' will remain in '+c.name+'.');
+    if (bill && left < bill.remainingPaise + bill.overduePaise)
+      messages.push('This leaves '+money(bill.remainingPaise+bill.overduePaise-left)+' of payments without cash set aside.');
+  }
+  if (dest && !['bill','loan'].includes(type(dest)) && dest.capPaise!=null && dest.balancePaise+amount>dest.capPaise)
+    messages.push('This exceeds the funding cap by '+money(dest.balancePaise+amount-dest.capPaise)+'. Manual moves can exceed the cap until the next funding.');
+  warning.hidden=!messages.length;
+  warning.textContent=messages.join(' ');
+
 }
 
 function openBucket(id) {
@@ -3373,25 +3296,26 @@ function openBucket(id) {
        <div class="bucket-quick-actions">
          ${button(c.archived ? 'Record withdrawal' : t === 'spending' ? '+ Log expense' : ['bill', 'loan'].includes(t) ? 'Pay bill / EMI' : t === 'investment' ? 'Record SIP / invest' : 'Log transfer', c.archived ? 'withdraw' : 'expense', `data-id="${id}"`, 'primary small')}
          ${t === 'investment' ? button('Update worth / prior cost', 'worth', `data-id="${id}"`, 'ghost small') : ''}
-         ${button(icon('activity', 16) + 'Move money', 'move', `data-to="${id}"`, 'ghost small')}
+         ${!c.archived && (t==='investment' || (t==='saving' && c.externalSavedPaise>0)) ? button('Withdraw','withdraw',`data-id="${id}"`,'ghost small') : ''}
+         ${button(icon('activity',16)+'Move money','move',c.balancePaise>0 ? `data-from="${id}"` : `data-to="${id}"`,'ghost small')}
        </div>
      </div>
      <dl class="kv">
        <div><dt>Bucket type</dt><dd>${bucketSymbol(bt.icon, 16)} ${esc(bt.name)}</dd></div>
        ${t === 'investment' ? `
          <div><dt>Cash awaiting transfer</dt><dd>${money(c.balancePaise)}</dd></div>
-         <div><dt>Total invested (principal put in)</dt><dd>${money(invNet)}</dd></div>
+         <div><dt>Net invested</dt><dd>${money(invNet)}</dd></div>
          ${inv?.worthPaise != null ? `<div><dt>Market gain / loss</dt><dd class="${inv.gainPaise > 0 ? 'positive' : inv.gainPaise < 0 ? 'negative' : ''}">${inv.gainPaise == null ? '—' : `${inv.gainPaise >= 0 ? '+' : ''}${money(inv.gainPaise)}`}</dd></div>` : ''}
        ` : ''}
        ${t === 'saving' ? `
          <div><dt>Saved inside tracked bank account</dt><dd>${money(c.balancePaise)}</dd></div>
          <div><dt>Saved outside this bank</dt><dd>${money(c.externalSavedPaise ?? c.openingSavedPaise ?? 0)}</dd></div>
        ` : ''}
-       <div><dt>Monthly rule</dt><dd>${c.rollover ? 'Unused money rolls over to next cycle' : 'Resets every month'}</dd></div>
-       ${c.capPaise != null ? `<div><dt>Maximum balance cap</dt><dd>${money(c.capPaise)}</dd></div>` : ''}
+       <div><dt>Monthly rule</dt><dd>${['bill','loan'].includes(t) ? 'Unpaid amounts carry forward' : c.rollover ? 'Unused money rolls over to next cycle' : 'Resets every month'}</dd></div>
+       ${!['bill','loan'].includes(t) && c.capPaise != null ? `<div><dt>Funding cap</dt><dd>${money(c.capPaise)}</dd></div>` : ''}
        ${row?.carryPaise ? `<div><dt>Carried from last cycle</dt><dd>${money(row.carryPaise)}</dd></div>` : ''}
      </dl>
-     ${t === 'saving' ? `
+     ${t === 'saving' && app.period === currentMonth() ? `
        <form class="bill-status-form" data-form="saving-opening" data-id="${id}" novalidate>
          <h3>Check external savings balance</h3>
          ${amountField('Current amount held outside your tracked bank', 'openingSaved', rupees(c.externalSavedPaise ?? c.openingSavedPaise ?? 0), false, '0')}
@@ -3541,7 +3465,7 @@ function alertCard(a) {
       <div class="alert-dup-box">
         <div>
           <strong>Possible duplicate already in Khaata</strong>
-          ${a.possibleDuplicates.map(d => `<small>${esc(d.description)} · ${shortDate(d.date)} · ${d.source === 'manual' ? 'Manual entry' : 'Recorded alert'}${cat(d.categoryId) ? ` (${esc(cat(d.categoryId).name)})` : ''}</small>`).join('')}
+          ${a.possibleDuplicates.map(d => `<small>${esc(d.description)} · ${shortDate(d.date)} · ${d.source === 'pending' ? 'Another waiting alert' : d.source === 'queued' ? 'Queued entry' : d.kind === 'adjustment' ? 'Balance correction' : d.source === 'manual' ? 'Manual entry' : 'Recorded alert'}${cat(d.categoryId) ? ` (${esc(cat(d.categoryId).name)})` : ''}</small>`).join('')}
         </div>
         ${button('Dismiss duplicate', 'alert-dismiss', `data-id="${esc(a.id)}" data-reason="Duplicate of existing entry"`, 'small ghost')}
       </div>` : ''}
@@ -3683,7 +3607,7 @@ function openAlerts(tab = null, preserveScroll = false) {
   const prevScroll = preserveScroll ? ($('#modal-root .modal-body')?.scrollTop || 0) : 0;
   const a = alertsState();
   const activeTab = tab || (a.pendingCount > 0 ? 'pending' : 'reviewed');
-  const readyAlerts = a.pending.filter(item => item.suggestedCategoryId && !(item.possibleDuplicates?.length));
+  const readyAlerts = a.pending.filter(item => item.suggestedCategoryId && !(item.possibleDuplicates?.length)).slice(0,100);
   const reviewedRows = a.reviewed.map(item => {
     const summary = item.confirmedSummary;
     const desc = summary?.description || item.description;
@@ -3873,7 +3797,7 @@ async function uploadPhonePePdf(file) {
   if (!file) return;
   if (mobileStore && !navigator.onLine) throw new Error('You need an internet connection to import a PhonePe PDF.');
   if (file.size > 8 * 1024 * 1024) throw new Error('PDF file is larger than 8 MB.');
-  const tail = ($('#phonepe-tail')?.value || '').replace(/\D/g, '').slice(-4);
+  const tail = ($('#phonepe-tail')?.value ?? mobileAlertStatus()?.accountTail ?? '').replace(/\D/g, '').slice(-4);
   const fromDate = $('#phonepe-from')?.value || '';
   const qs = new URLSearchParams({ period: app.period });
   if (tail) qs.set('accountTail', tail);
@@ -3891,10 +3815,12 @@ async function uploadPhonePePdf(file) {
   openPhonePeImport(data);
 }
 
-async function undoAlertAction(alertId) {
+async function undoAlertAction(alertId, expectedReview) {
   const existing = alertsState().reviewed.find(a => a.id === alertId);
+  expectedReview ||= existing?.reviewKey || existing?.reviewedAt;
+  if (!expectedReview) throw new Error('Refresh and check this alert before undoing it.');
   if (existing?.confirmedSummary?.startsCycle) {
-    const res = await change(`/api/alerts/${alertId}/undo`, {});
+    const res = await change(`/api/alerts/${alertId}/undo`, {expectedReview});
     render();
     if (app.modal && $('#modal-root .alert-tabs')) openAlerts('pending');
     toast(res.transactionDeleted ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
@@ -3905,12 +3831,12 @@ async function undoAlertAction(alertId) {
   const amt = existing ? money(existing.confirmedSummary?.amountPaise ?? existing.amountPaise) : '';
   dispatchAlertAction({
     action: 'undo',
-    alertId,
+    alertId, payload:{expectedReview},
     path: `/api/alerts/${alertId}/undo`,
-    body: {},
+    body: {expectedReview},
     label: `Undo: ${desc}`,
     detail: amt,
-    op: { kind: 'alert_undo', alertId, createdAt: new Date().toISOString() }
+    op: { kind: 'alert_undo', alertId, expectedReview, createdAt: new Date().toISOString() }
   });
   if (app.modal && $('#modal-root .alert-tabs')) {
     openAlerts('pending');
@@ -3918,16 +3844,16 @@ async function undoAlertAction(alertId) {
   toast(wasConfirmed ? 'Undone — transaction removed and alert moved back to Waiting.' : 'Alert moved back to Waiting.');
 }
 
-async function undoAlertBatchAction(alertIds) {
+async function undoAlertBatchAction(alertIds, expectedReview) {
   if (!alertIds?.length) return;
   dispatchAlertAction({
-    action: 'undo-batch',
+    action: 'undo-batch', payload:{expectedReview},
     alertIds,
     path: '/api/alerts/undo-batch',
-    body: { alertIds },
+    body: { alertIds, expectedReview },
     label: `Undo ${alertIds.length} alerts`,
     detail: 'Batch undo',
-    op: { kind: 'alert_undo_batch', alertIds, createdAt: new Date().toISOString() }
+    op: { kind: 'alert_undo_batch', alertIds, expectedReview, createdAt: new Date().toISOString() }
   });
   if (app.modal && $('#modal-root .alert-tabs')) {
     openAlerts('pending');
@@ -4058,7 +3984,7 @@ async function handleAction(el) {
       }
       break;
     case 'logout':
-      if (safeWaitingExpenses().length || webOutbox.some(x => x.status !== 'error')) {
+      if (waitingExpenses().length || mobileAlertStatus()?.queuedCount || webOutbox.some(x => x.status !== 'error')) {
         throw new Error('Sync or review pending changes before signing out.');
       }
       await api('/api/logout', {method:'POST'});
@@ -4174,15 +4100,18 @@ async function handleAction(el) {
       break;
     }
     case 'move':
-      openMove(el.dataset.to);
+      if (historical()) throw new Error('Return to the current cycle to move money.');
+      openMove(el.dataset.to,el.dataset.from);
       break;
     case 'bucket':
       openBucket(id);
       break;
     case 'worth':
+      if (app.period !== currentMonth()) await selectMonth(currentMonth());
       openWorth(id);
       break;
     case 'reconcile':
+      if (app.period !== currentMonth()) await selectMonth(currentMonth());
       openReconcile();
       break;
     case 'help':
@@ -4276,7 +4205,7 @@ async function handleAction(el) {
       }
       if (!confirm('Delete this entry and reverse its effect?')) break;
       const tx = app.data.transactions.find(t => t.id === id);
-      const isSimple = tx && !tx.startsCycle && !tx.correctionId && !tx.reversalOf &&
+      const isSimple = !mobileStore && tx && !tx.startsCycle && !tx.correctionId && !tx.reversalOf &&
         !app.data.transactions.some(t => t.reversalOf === tx.id) &&
         !(mobileStore && (offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false)));
       if (isSimple) {
@@ -4375,7 +4304,7 @@ async function handleAction(el) {
       lastActivity = Date.now();
       await drainWebOutbox();
       await refresh();
-      toast('Up to date.');
+      toast(syncSummary().unsyncedCount || syncSummary().errorCount ? 'Check sync status for remaining changes.' : 'Up to date.');
       break;
     case 'tx-pick-recent': {
       const f = $('[data-form=tx]');
@@ -4401,8 +4330,9 @@ async function handleAction(el) {
     case 'alert-confirm-ready': {
       const alertIds = String(el.dataset.ids || '').split(',').filter(Boolean);
       if (!alertIds.length) break;
+      const reviewKey = crypto.randomUUID();
       dispatchAlertAction({
-        action: 'confirm-ready',
+        action: 'confirm-ready', payload:{reviewKey},
         alertIds,
         path: '/api/alerts/confirm-ready',
         body: { alertIds },
@@ -4414,7 +4344,7 @@ async function handleAction(el) {
       else close();
       toast(`Confirmed ${alertIds.length} categorized alerts.`, {
         actionLabel: 'Undo all',
-        onAction: () => undoAlertBatchAction(alertIds)
+        onAction: () => undoAlertBatchAction(alertIds,reviewKey)
       });
       break;
     }
@@ -4452,10 +4382,11 @@ async function handleAction(el) {
     case 'alert-dismiss': {
       const reason = el.dataset.reason || '';
       const alert = alertsState().pending.find(a => a.id === id);
+      const reviewKey = crypto.randomUUID();
       dispatchAlertAction({
         action: 'dismiss',
         alertId: id,
-        payload: { reason },
+        payload: { reason, reviewKey },
         path: `/api/alerts/${id}/dismiss`,
         body: { reason },
         label: `Dismiss: ${alert?.description || 'Bank alert'}`,
@@ -4466,7 +4397,7 @@ async function handleAction(el) {
       else close();
       toast('Alert dismissed.', {
         actionLabel: 'Undo',
-        onAction: () => undoAlertAction(id)
+        onAction: () => undoAlertAction(id,reviewKey)
       });
       break;
     }
@@ -4565,7 +4496,10 @@ document.addEventListener('submit', async event => {
     const form = f.dataset.form;
     if (form === 'login') {
       await api('/api/login', {method:'POST', body:{key:data.get('key').trim()}});
-      location.reload();
+      if (webOutbox.length) {
+        await refresh();
+        await drainWebOutbox();
+      } else location.reload();
     } else if (form === 'setup') {
       if (paise(data.get('income')) <= 0) throw new Error('Enter your expected monthly salary.');
       await change('/api/setup', {
@@ -4705,7 +4639,7 @@ document.addEventListener('submit', async event => {
         if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise <= 0) throw new Error('Enter a positive amount.');
         if (!body.description?.trim() || body.description.trim().length > 120) throw new Error('Enter a name up to 120 characters.');
         if (!body.date || body.date > today() || body.date < (app.data.settings.openingDate || '') || body.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
-        if (!c || c.archived) throw new Error('Choose an active bucket.');
+        if (!c || (c.archived && mapping.direction==='out')) throw new Error('Choose an active bucket.');
         if (mapping.kind === 'expense' && !['bill', 'spending'].includes(type(c))) throw new Error('Choose a spending or bill bucket.');
         if (mapping.kind === 'transfer' && !['saving', 'investment', 'loan'].includes(type(c))) throw new Error('Choose a loan, savings or investment bucket.');
         close();
@@ -4723,6 +4657,7 @@ document.addEventListener('submit', async event => {
             description: body.description.trim(),
             date: body.date,
             budgetPeriod: body.budgetPeriod,
+            periodPinned:body.periodPinned,
             categoryId: body.categoryId,
             notes: body.notes || '',
             settleBill: body.settleBill === true,
@@ -4903,6 +4838,7 @@ document.addEventListener('submit', async event => {
         if (!Number.isSafeInteger(payload.amountPaise) || payload.amountPaise <= 0) throw new Error('Enter a positive amount.');
         if (!payload.description?.trim() || payload.description.trim().length > 120) throw new Error('Enter a description up to 120 characters.');
         if (!payload.date || payload.date > today() || payload.date < (app.data.settings.openingDate || '') || payload.date < (app.data.historyStartsAt || '')) throw new Error('Choose a valid date within your ledger.');
+        payload.reviewKey = crypto.randomUUID();
         const desc = payload.description.trim();
         payload.description = desc;
         const labelText = c ? `${money(payload.amountPaise)} → ${c.name}` : `${money(payload.amountPaise)} recorded`;
@@ -4921,7 +4857,7 @@ document.addEventListener('submit', async event => {
         const isOff = offlineView || (typeof navigator !== 'undefined' && navigator.onLine === false);
         toast(isOff ? `Confirmed offline · ${labelText}` : `Confirmed ${labelText}`, {
           actionLabel: 'Undo',
-          onAction: () => undoAlertAction(alertId)
+          onAction: () => undoAlertAction(alertId,payload.reviewKey)
         });
         return;
       }
@@ -5070,6 +5006,8 @@ document.addEventListener('change', async event => {
         f.elements.icon.dispatchEvent(new Event('input', {bubbles: true}));
         f.elements.color.value = bt.color || '#23735f';
         f.elements.rollover.checked = Boolean(bt.defaultRollover);
+        for(const field of $$('[data-quick-roll],[data-quick-cap]',f)) field.hidden=['bill','loan'].includes(bt.behavior);
+        f.elements.dueDay.value = bt.defaultDueDay || '';
         f.elements.cap.value = bt.defaultCapPaise != null ? rupees(bt.defaultCapPaise) : '';
       }
     }
@@ -5082,6 +5020,8 @@ document.addEventListener('change', async event => {
       if ($('[data-bt-surplus]', f)) $('[data-bt-surplus]', f).hidden = ['bill', 'spending'].includes(b);
       if ($('[data-bt-init-target]', f)) $('[data-bt-init-target]', f).hidden = isFlex;
       if ($('[data-bt-init-percent]', f)) $('[data-bt-init-percent]', f).hidden = !isFlex;
+      for(const field of $$('[data-bt-roll],[data-bt-cap]',f)) field.hidden=['bill','loan'].includes(b);
+      f.elements.priority.value = ['bill','loan'].includes(b) ? 1 : isFlex ? 2 : b==='saving' ? 3 : 4;
       f.elements.defaultRollover.checked = ['saving', 'investment'].includes(b);
     }
     if (event.target.name === 'rowBucketType') {
@@ -5108,7 +5048,7 @@ document.addEventListener('change', async event => {
       updateAlertCard(f);
     }
     if (event.target.name === 'txType' || event.target.name === 'categoryId') updateTransactionFields();
-    if (event.target.name === 'from' || event.target.name === 'to') updateMoveBalances();
+    if (event.target.name === 'from' || event.target.name === 'to') {updateMoveBalances();updateMoveWarning();}
     if (event.target.name === 'from') updateMoveWarning();
     if (event.target.name === 'history') {
       const field = $('[data-opening-cost]');
@@ -5206,7 +5146,12 @@ document.addEventListener('visibilitychange', () => {
 });
 async function checkLedger({ allowModal = false } = {}) {
   const previousServer = serverState;
-  if (checkingLedger || webOutboxDrainPromise || webOutbox.some(x => x.status !== 'error')) return;
+  if (checkingLedger || webOutboxDrainPromise) return;
+  if (mobileStore && app.data?.settings.asOf < today() && !app.dirty && !app.busy) reprojectAndRender();
+  if (app.data && webOutbox.some(x=>x.status==='queued')) {
+    if (navigator.onLine && document.visibilityState==='visible') await drainWebOutbox();
+    return;
+  }
   if (previousServer?.ledgerRevision && Date.now() - lastActivity >= idleAfter) return;
   if (!app.data || app.dirty || app.busy || document.visibilityState !== 'visible') return;
   if (!allowModal && (app.modal || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName))) return;

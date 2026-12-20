@@ -68,10 +68,10 @@ export function billDate(period, dueDay, settings) {
 // instalment. Include each due month after that through the new plan's end.
 function billingDates(period, dueDay, settings) {
   const last = billDate(period, dueDay, settings);
-  if (!dueDay || !settings?.paydayCycles || !settings.paydayHistory?.some(h => h.from === period)) return [last];
+  if (!settings?.paydayCycles || !settings.paydayHistory?.some(h => h.from === period)) return [last];
   const previous = billDate(shiftPeriod(period, -1), dueDay, settings);
   if (last === previous) return [];
-  if (previous.slice(0,7) < period && last.slice(0,7) > period) return [onDay(period, dueDay), last];
+  if (previous.slice(0,7) < period && last.slice(0,7) > period) return [onDay(period, dueDay || 1), last];
   return [last];
 }
 

@@ -45,7 +45,7 @@ final class BankSmsParser {
         "(?:Rs\\.?|INR|\\u20B9)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s+(?:has\\s+been\\s+|is\\s+)?(?:debited|credited|withdrawn)\\b",
         Pattern.CASE_INSENSITIVE);
     private static final Pattern REF_RE = Pattern.compile(
-        "\\b(?:Ref(?:\\s*No\\.?)?|UTR(?:\\s*No\\.?)?|RRN)[:\\s.-]*([A-Za-z0-9]{6,32})\\b",
+        "\\b(?:Ref(?:erence|\\.)?(?:\\s*No\\.?)?|UTR(?:\\s*No\\.?)?|RRN)[:\\s.-]*([A-Za-z0-9]{6,32})\\b",
         Pattern.CASE_INSENSITIVE);
     private static final Pattern BAL_RE = Pattern.compile(
         "\\b(?:Total\\s+Bal|Clr\\s+Bal|Avl\\s+Bal|Avail\\s+Bal|Bal)[:\\s]*(?:Rs\\.?|INR|\\u20B9)?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)",

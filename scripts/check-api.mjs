@@ -1,3 +1,4 @@
+import {clientState as calculateLedger, restorePaymentOverride} from '../lib/domain.js';
 import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 // Runs against a disposable ledger; never opens data/store.json.
 import assert from 'node:assert/strict';
@@ -99,11 +100,11 @@ try {
  // Execute all view functions without a browser. This catches template/runtime
  // errors; visual layout and native input behavior still need browser QA.
  const nodes=Object.fromEntries(['#app','#modal-root','#toast-root'].map(id=>[id,{innerHTML:'',append(){}}]));
- const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
+ const context=vm.createContext({calculateLedger,restorePaymentOverride,splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
   location:{origin:base,hash:'#dashboard'},sessionStorage:{getItem:()=>null,setItem(){}},
   window:{addEventListener(){},scrollTo(){}},document:{querySelector:s=>nodes[s]||null,querySelectorAll:()=>[],addEventListener(){},body:{classList:{add(){},remove(){}}},visibilityState:'hidden',activeElement:null},
   setInterval(){},setTimeout(){},fetch:(url,options)=>fetch(`${base}${url}`,options)});
- vm.runInContext((await fs.readFile(new URL('../public/app.js',import.meta.url),'utf8')).replace(/^import[^\n]*\n/, ''),context);
+ vm.runInContext((await fs.readFile(new URL('../public/app.js',import.meta.url),'utf8')).replace(/^import[^\n]*\n/gm, ''),context);
  for(let n=0;n<100&&!vm.runInContext('Boolean(app.data)',context);n++)await new Promise(resolve=>setTimeout(resolve,10));
  assert.ok(vm.runInContext('Boolean(app.data)',context));
  for(const view of ['dashboard','plan','transactions','wealth','settings']){

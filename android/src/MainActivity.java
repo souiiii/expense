@@ -286,7 +286,7 @@ public final class MainActivity extends Activity implements AlertStore.Host {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         // Identify every subresource request to the ngrok development domain.
-        s.setUserAgentString("KhaataAndroid/1.8");
+        s.setUserAgentString("KhaataAndroid/1.9");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         expenses = new ExpenseStore(this, this::notifySyncUpdated);
         alerts = new AlertStore(this, this);
@@ -300,11 +300,12 @@ public final class MainActivity extends Activity implements AlertStore.Host {
                 if (trusted(uri) && path != null) {
                     if (!req.isForMainFrame() && path.startsWith("/api/")) return null;
                     String file = path.isEmpty() || path.equals("/") ? "index.html" : path.substring(1);
-                    if (java.util.Arrays.asList("index.html", "styles.css", "app.js", "schedule.js", "favicon.svg", "hills.svg").contains(file)) {
+                    if ("public/schedule.js".equals(file)) file = "schedule.js";
+                    if (java.util.Arrays.asList("lib/budget.js", "lib/domain.js", "index.html", "styles.css", "app.js", "schedule.js", "favicon.svg", "hills.svg").contains(file)) {
                         String mime = file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : file.endsWith(".svg") ? "image/svg+xml" : "text/html";
                         try {
                             return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap("Content-Security-Policy",
-                                "default-src 'none'; script-src " + ORIGIN + "/app.js " + ORIGIN + "/schedule.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"), getAssets().open(file));
+                                "default-src 'none'; script-src " + ORIGIN + "/app.js " + ORIGIN + "/schedule.js " + ORIGIN + "/public/schedule.js " + ORIGIN + "/lib/domain.js " + ORIGIN + "/lib/budget.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"), getAssets().open(file));
                         } catch (IOException ignored) {}
                     }
                 }
