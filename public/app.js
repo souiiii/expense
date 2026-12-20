@@ -1011,16 +1011,30 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
     app.data = null;
     webOutbox = [];
     app.dirty = app.modal = false;
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
     $('#modal-root').innerHTML = '';
     document.body.classList.remove('modal-open');
-    $('#app').innerHTML = `<main class="setup-sheet sign-in"><div class="setup-card">
-      <h2>Sign in to Khaata</h2>
-      <form data-form="login" method="post">
-        <label class="field"><span>Private sign-in key</span>
-          <input type="password" autocomplete="current-password" required name="key">
-        </label>
-        <button class="btn primary" type="submit">Sign in</button>
-      </form></div></main>`;
+    $('#app').innerHTML = `<main class="setup-sheet sign-in"><div class="sign-in-shell">
+      <div class="sign-in-brand">
+        ${brand()}
+        <span class="sign-in-badge"><i aria-hidden="true"></i>Private ledger</span>
+      </div>
+      <div class="setup-card">
+        <h2>Sign in to Khaata</h2>
+        <p class="hint">Enter your private sign-in key to unlock your personal ledger.</p>
+        <form data-form="login" method="post">
+          <label class="field"><span>Private sign-in key</span>
+            <div class="key-input-wrap">
+              <input type="password" autocomplete="current-password" placeholder="Enter your key" required name="key">
+              <button type="button" class="key-toggle" data-action="toggle-key" aria-label="Show key">Show</button>
+            </div>
+          </label>
+          <button class="btn primary wide" type="submit">Unlock ledger</button>
+        </form>
+      </div>
+      <p class="sign-in-foot">End-to-end private · Zero bank logins</p>
+    </div></main>`;
   }
   if (!response.ok) throw new Error(data.error || 'Could not save. Try again.');
   if (data.state && (!data.state.derived?.safety || !data.state.derived?.fundingPreview || !data.state.derived?.investmentTotals)) {
@@ -1062,6 +1076,18 @@ async function change(path, body, method = 'POST') {
   return response;
 }
 
+function dismissToast(node) {
+  if (!node?.isConnected || node.dataset.leaving) return;
+  node.dataset.leaving = '1';
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  if (reduced || !node.classList) {
+    node.remove();
+    return;
+  }
+  node.classList.add('is-leaving');
+  setTimeout(() => node.remove(), 145);
+}
+
 function toast(message, errorOrOpts = false) {
   const opts = typeof errorOrOpts === 'object' && errorOrOpts ? errorOrOpts : { error: Boolean(errorOrOpts) };
   const node = document.createElement('div');
@@ -1085,30 +1111,65 @@ function toast(message, errorOrOpts = false) {
         toast(err.message, true);
       } finally {
         app.busy = false;
-        node.remove();
+        dismissToast(node);
       }
     };
     node.append(btn);
   }
   $('#toast-root').append(node);
   const ttl = opts.duration ?? (opts.actionLabel ? 8500 : opts.error ? 6500 : 3500);
-  setTimeout(() => node.remove(), ttl);
+  setTimeout(() => dismissToast(node), ttl);
 }
 
 let previousFocus;
+let modalCloseTimer = null;
 function modal(title, body, subtitle = '', titleIcon = '') {
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
   if (!app.modal) previousFocus = document.activeElement;
+  const wasOpen = app.modal;
   app.modal = true;
+  const existingBackdrop = $('#modal-root .modal-backdrop');
+  const existingDialog = $('#modal-root .modal');
+  const headHtml = `<div>
+    <h2>${titleIcon ? bucketSymbol(titleIcon, 22) + ' ' : ''}${esc(title)}</h2>
+    ${subtitle ? `<p class="modal-sub">${esc(subtitle)}</p>` : ''}
+  </div>
+  <button class="icon-btn" type="button" data-action="close" aria-label="Close">${icon('close', 18)}</button>`;
+
+  if (wasOpen && existingBackdrop && existingDialog && !existingBackdrop.classList.contains('is-closing')) {
+    const titleChanged = existingDialog.getAttribute('aria-label') !== title;
+    existingDialog.setAttribute('aria-label', title);
+    const headEl = $('.modal-head', existingDialog);
+    const bodyEl = $('.modal-body', existingDialog);
+    if (headEl && bodyEl) {
+      headEl.innerHTML = headHtml;
+      bodyEl.innerHTML = body;
+      if (titleChanged) {
+        bodyEl.scrollTop = 0;
+        bodyEl.classList.remove('is-swapping');
+        void bodyEl.offsetWidth;
+        bodyEl.classList.add('is-swapping');
+      }
+      document.body.classList.add('modal-open');
+      if (titleChanged) {
+        setTimeout(() => {
+          if (!existingDialog.isConnected) return;
+          const first = $$('.modal-body input:not([readonly]), .modal-body select', existingDialog)
+            .find(el => !el.disabled && el.getClientRects().length);
+          (first || $('button', existingDialog))?.focus({preventScroll:true});
+        }, 0);
+      }
+      return;
+    }
+  }
+
   $('#modal-root').innerHTML = `
     <div class="modal-backdrop">
       <section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-        <div class="modal-head">
-          <div>
-            <h2>${titleIcon ? bucketSymbol(titleIcon, 22) + ' ' : ''}${esc(title)}</h2>
-            ${subtitle ? `<p class="modal-sub">${esc(subtitle)}</p>` : ''}
-          </div>
-          <button class="icon-btn" type="button" data-action="close" aria-label="Close">${icon('close', 18)}</button>
-        </div>
+        <div class="modal-head">${headHtml}</div>
         <div class="modal-body">${body}</div>
       </section>
     </div>`;
@@ -1124,10 +1185,25 @@ function modal(title, body, subtitle = '', titleIcon = '') {
 
 function close() {
   app.modal = false;
-  $('#modal-root').innerHTML = '';
   document.body.classList.remove('modal-open');
-  previousFocus?.focus({preventScroll:true});
+  const targetFocus = previousFocus;
   previousFocus = null;
+  targetFocus?.focus({preventScroll:true});
+  const backdrop = $('#modal-root .modal-backdrop');
+  const dialog = $('#modal-root .modal');
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  if (!backdrop || !dialog || reduced || !backdrop.classList) {
+    if (modalCloseTimer) { clearTimeout(modalCloseTimer); modalCloseTimer = null; }
+    $('#modal-root').innerHTML = '';
+    return;
+  }
+  backdrop.classList.add('is-closing');
+  dialog.classList.add('is-closing');
+  if (modalCloseTimer) clearTimeout(modalCloseTimer);
+  modalCloseTimer = setTimeout(() => {
+    modalCloseTimer = null;
+    if (!app.modal) $('#modal-root').innerHTML = '';
+  }, 140);
 }
 
 const actions = (label = 'Save') =>
@@ -1288,11 +1364,11 @@ function render() {
 
   const view = $('.view');
   if (entering && view?.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    view.animate([{opacity:0.25, transform:'translateY(9px)'}, {opacity:1, transform:'none'}],
-      {duration:240, easing:'cubic-bezier(.2,.75,.25,1)'});
+    view.animate([{opacity:0, transform:'translateY(6px)'}, {opacity:1, transform:'none'}],
+      {duration:185, easing:'cubic-bezier(0.22, 1, 0.36, 1)'});
     for (const bar of $$('.bar > span',view)) {
       bar.animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],
-        {duration:430, delay:50, fill:'backwards', easing:'ease-out'});
+        {duration:280, delay:18, fill:'backwards', easing:'cubic-bezier(0.22, 1, 0.36, 1)'});
     }
   }
   if (app.view === 'plan') {
@@ -3533,7 +3609,7 @@ function updateAlertCard(form) {
 }
 
 function openAlerts(tab = null, preserveScroll = false) {
-  const prevScroll = preserveScroll ? ($('#modal-root .modal')?.scrollTop || 0) : 0;
+  const prevScroll = preserveScroll ? ($('#modal-root .modal-body')?.scrollTop || 0) : 0;
   const a = alertsState();
   const activeTab = tab || (a.pendingCount > 0 ? 'pending' : 'reviewed');
   const readyAlerts = a.pending.filter(item => item.suggestedCategoryId && !(item.possibleDuplicates?.length));
@@ -3591,8 +3667,8 @@ function openAlerts(tab = null, preserveScroll = false) {
     updateAlertCard(form);
   }
   if (prevScroll > 0) {
-    const dialog = $('#modal-root .modal');
-    if (dialog) dialog.scrollTop = prevScroll;
+    const bodyEl = $('#modal-root .modal-body');
+    if (bodyEl) bodyEl.scrollTop = prevScroll;
   }
 }
 
@@ -3845,8 +3921,8 @@ function navigate(view) {
   close();
   app.view = view;
   location.hash = view;
-  render();
   window.scrollTo(0, 0);
+  render();
 }
 
 async function selectMonth(period) {
@@ -3926,6 +4002,17 @@ async function handleAction(el) {
     case 'close':
       close();
       break;
+    case 'toggle-key': {
+      const inp = el.closest('.key-input-wrap')?.querySelector('input');
+      if (inp) {
+        const showing = inp.type === 'text';
+        inp.type = showing ? 'password' : 'text';
+        el.textContent = showing ? 'Show' : 'Hide';
+        el.setAttribute('aria-label', showing ? 'Show key' : 'Hide key');
+        inp.focus();
+      }
+      break;
+    }
     case 'review-bills':
       $('.all-buckets').open = false;
       $('#bills-heading').focus();
