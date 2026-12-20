@@ -1,6 +1,6 @@
 # Khaata
 
-A local expense tracker and salary budget. One tracked bank balance, virtual buckets, manual investment values, and no bank login. Optional Neon cloud storage sync runs behind the existing local backend.
+A personal expense tracker and salary budget. One tracked bank balance, virtual buckets, manual investment values, and no bank login. Use an existing Neon ledger as primary storage or run locally with a JSON file.
 
 ## Run
 
@@ -106,12 +106,14 @@ Existing bank and bucket balances are retained. New schedule fields default to m
 
 ## Data and backups
 
+In Neon primary mode, Settings shows that changes save directly to Neon. The local files below are **not updated**. Export a fresh backup periodically. In local and replica modes only:
+
 - Current ledger: `data/store.json`.
 - Previous file version: `data/store.json.bak`.
 - Download and restore backups in **Settings → Backups & Balance Sync**. Restore replaces the current ledger after validation.
 - If the main JSON file is damaged, startup attempts recovery from `.bak` and retains the damaged file as `.corrupt`.
 
-The server binds to `127.0.0.1` by default and has no login. Keep it local. Separate bank accounts, credit cards and cash wallets are outside the current model.
+The default loopback server is for use on your own laptop. Hosted deployments require a sign-in key and HTTPS. Separate bank accounts, credit cards and cash wallets are outside the current model.
 
 ## Optional alerts
 
@@ -130,6 +132,7 @@ Amounts at this endpoint are rupees. Manual API endpoints use paise. An optional
 
 ```sh
 npm test          # money, history, syntax and persistence regression tests
+npm run test:primary # test hosted API against a simulated Neon connection
 npm run test:api  # API checks with a disposable ledger and temporary local port
 npm run dev      # restart when server code changes
 ```
@@ -145,7 +148,52 @@ The API checks also execute view templates without a browser. This does not repl
 - `server.js`: local HTTP API.
 - `public/`: buildless JavaScript and responsive CSS.
 
-## Optional Neon cloud storage
+## Neon primary and hosted access
+
+With DATABASE_URL configured, Khaata opens the existing CLOUD_LEDGER_ID directly.
+After a successful read and validation, every API change must match the last ledger
+revision seen by that device. An update that loses a race returns 409. Reload,
+check for changes and reapply your edit if needed. If a save times out, check the
+ledger before retrying. No offline queue runs in primary mode.
+
+### Switch from background sync
+
+1. Close editing tabs and wait for the previous server to report synced. In the
+   repository run `node scripts/verify-neon.mjs --backup` with your original .env.
+   Stop if the full ledger or recalculated view differs. Keep the private backup.
+2. Stop the old replica server. Set KHAATA_STORAGE=neon and restart. Use the same
+   database and ledger ID. Startup will fail for a missing or invalid ledger.
+   No table, seed data, local state or empty ledger is written on startup.
+3. Check `/api/sync` for primary=neon. Never restart an old replica as a fallback
+   during outages. Retain the local file as a point-in-time recovery copy.
+
+### Private deployment
+
+Use the provided Dockerfile on a host with TLS termination and one running
+instance. The image includes the web UI and Node backend. The provider must
+preserve the public Host header, redirect HTTP to HTTPS and pass PORT.
+Railway can use railway.json. The health path is /api/health. Keep the hostname
+private until the signed-out and signed-in tests below pass.
+
+- Run `node scripts/create-key.mjs` on your own computer. Save the private key
+  file in your password manager. Configure only the printed KHAATA_KEY_HASH on
+  the host. Never commit keys, the .env file or ledger backups.
+- Provide DATABASE_URL through the host secret manager and CLOUD_LEDGER_ID
+  matching the verified ledger. The Dockerfile sets HOST=0.0.0.0 and
+  KHAATA_STORAGE=neon. Server calendar calculations default to Asia/Kolkata.
+- Open the HTTPS URL. Check /api/state and /api/export reject signed-out
+  requests. Sign in, verify the export against your backup, and use the same
+  URL on both devices. Sign out in Settings. Sessions expire after seven days
+  or on process restart. Rotate a lost key by replacing the hash and restarting.
+- Webhook forwarders must use the x-ingest-token header or bearer token.
+  The reply contains an ID and duplicate status, never the ledger. Use a
+  stable externalId for delivery retries. Use the hosted URL for forwarders.
+
+## Legacy background sync (KHAATA_STORAGE=replica only)
+
+Use this local mode to bootstrap a new empty Neon database or to complete an
+existing migration. Never run it alongside a live primary deployment.
+
 
 The app continues to read and save locally. Cloud requests never sit in the path
 of opening the app or recording a transaction. The UI, API responses, paise
@@ -155,7 +203,7 @@ amounts, budgeting rules and calculations stay the same.
 2. Copy `.env.example` to `.env` in this repository.
 3. Set `DATABASE_URL` in `.env` to that connection string. Keep it private;
    `.env` is ignored by Git and is never served to the browser.
-4. Run `npm install`, then restart with `npm start`.
+4. Set KHAATA_STORAGE=replica, run `npm install`, then restart with `npm start`.
 
 The backend creates `public.khaata_ledgers` automatically. Each ledger is stored
 as one JSONB document so existing history and domain rules are preserved exactly.

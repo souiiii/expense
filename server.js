@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { ledgerSchedule, paymentTotal, replayBudgets } from './lib/budget.js';
+import { createAccess } from './lib/access.js';
+import { openLedger } from './lib/primary.js';
 import { createStore } from './lib/store.js';
 import { createCloudSync } from './lib/cloud-sync.js';
 import { createState, createDemoState, fitDefaultsToIncome } from './lib/seed.js';
@@ -45,24 +47,34 @@ const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data', 'store.json')
 const PORT = Number(process.env.PORT || 4321);
 const HOST = process.env.HOST || '127.0.0.1';
 
-const store = createStore(DATA_FILE);
-let cloudSync = null;
-if (process.env.DATABASE_URL?.trim()) {
-  const intervalMs = Number(process.env.CLOUD_SYNC_INTERVAL_MS || 60_000);
-  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000) {
-    throw new Error('CLOUD_SYNC_INTERVAL_MS must be an integer of at least 1000 milliseconds.');
-  }
+const remote = !['localhost', '127.0.0.1', '::1'].includes(HOST);
+const tunnel = process.env.KHAATA_PUBLIC_ORIGIN ? new URL(process.env.KHAATA_PUBLIC_ORIGIN) : null;
+if (tunnel && (tunnel.protocol !== 'https:' || tunnel.origin !== process.env.KHAATA_PUBLIC_ORIGIN)) {
+  throw Error('KHAATA_PUBLIC_ORIGIN must be an exact HTTPS origin.');
+}
+const connection = process.env.DATABASE_URL?.trim();
+const mode = process.env.KHAATA_STORAGE || (connection ? 'neon' : 'local');
+if (!['neon','local','replica'].includes(mode) || (remote && mode !== 'neon')) throw Error('Hosting requires Neon primary storage.');
+if (mode !== 'local' && !connection) throw Error('Missing DATABASE_URL.');
+const access = remote || tunnel || process.env.KHAATA_KEY_HASH ? createAccess(process.env.KHAATA_KEY_HASH) : null;
+if (mode === 'neon') process.env.TZ = process.env.KHAATA_TIMEZONE || 'Asia/Kolkata';
+const local = mode === 'neon' ? null : createStore(DATA_FILE);
+let database, cloudSync;
+function validateLedger(state) {
+  const validated = validateImportedState(state);
+  replayBudgets(validated);
+  clientState(validated);
+}
+if (mode !== 'local') {
   const { createNeonReplica } = await import('./lib/neon.js');
-  cloudSync = createCloudSync({
-    store,
-    replica: createNeonReplica(process.env.DATABASE_URL.trim(), process.env.CLOUD_LEDGER_ID || 'personal'),
-    intervalMs,
-    validate: (state) => {
-      const validated = validateImportedState(state);
-      replayBudgets(validated);
-      clientState(validated);
-    },
-  });
+  database = createNeonReplica(connection, process.env.CLOUD_LEDGER_ID || 'personal', {primary: mode === 'neon'});
+  // Do not report a healthy deployment if the existing ledger cannot be opened.
+  if (mode === 'neon') await openLedger(database, {writing:false}, validateLedger);
+  if (mode === 'replica') {
+    const intervalMs = Number(process.env.CLOUD_SYNC_INTERVAL_MS || 60_000);
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < 1000) throw Error('Invalid sync interval.');
+    cloudSync = createCloudSync({store:local, replica:database, intervalMs, validate:validateLedger});
+  }
 }
 
 const MIME = {
@@ -319,8 +331,8 @@ function parseRupees(value) {
   return Number(String(value).replace(/[₹,\s]/g, ''));
 }
 
-function stateResponse(extra = {}, period = budgetPeriodOf(store.get())) {
-  return { state: clientState(store.get(), period), ...extra };
+function stateResponse(store, extra = {}, period = budgetPeriodOf(store.get())) {
+  return { state: {...clientState(store.get(), period), ledgerRevision:store.revision, privateLogin:Boolean(access)}, ...extra };
 }
 
 function settleFromTransaction(state, transaction, body) {
@@ -332,13 +344,13 @@ function settleFromTransaction(state, transaction, body) {
     amountPaise: body.settleBill ? Math.max(0, paymentTotal(state, category.id, period)) : undefined});
 }
 
-function handleSetup(body) {
+async function handleSetup(store, body) {
   const mode = body.mode === 'demo' ? 'demo' : 'fresh';
 
   if (mode === 'demo') {
     const demo = createDemoState();
-    store.set(demo);
-    return stateResponse({ warning: null });
+    await store.set(demo);
+    return stateResponse(store, { warning: null });
   }
 
   const income = requirePaise(body.monthlyIncomePaise, 'Monthly income', { min: 1 });
@@ -356,16 +368,16 @@ function handleSetup(body) {
   state.settings.openingDate = openingDate;
   state.settings.paydayCycles = body.paydayCycles === true;
   state.settings.planConfirmed = false;
-  store.set(state);
-  return stateResponse({ warning: null });
+  await store.set(state);
+  return stateResponse(store, { warning: null });
 }
 
-function handleIngest(req, url, body) {
+async function handleIngest(store, req, url, body) {
   const state = structuredClone(store.get());
   const token =
     req.headers['x-ingest-token'] ||
     (typeof req.headers.authorization === 'string' && req.headers.authorization.replace(/^Bearer\s+/i, '')) ||
-    url.searchParams.get('token');
+    (!access && url.searchParams.get('token'));
 
   if (!token || token !== state.settings.ingestToken) {
     throw new AppError('UNAUTHORIZED', 'Invalid ingest token.', 401);
@@ -397,7 +409,7 @@ function handleIngest(req, url, body) {
     ? state.transactions.find((t) => t.externalId === externalId)
     : null;
   if (existing) {
-    return stateResponse({ duplicate: true, transaction: existing });
+    return {duplicate:true, id:existing.id};
   }
 
   if (!externalId) {
@@ -410,7 +422,7 @@ function handleIngest(req, url, body) {
       return Number.isFinite(age) && age >= 0 && age < 5 * 60 * 1000;
     });
     if (recent) {
-      return stateResponse({ duplicate: true, transaction: recent });
+      return {duplicate:true, id:recent.id};
     }
   }
 
@@ -468,22 +480,45 @@ function handleIngest(req, url, body) {
       ? null
       : reconcileBalance(state, targetBalancePaise, 'Auto-corrected from bank alert');
 
-  store.set(state);
-  return stateResponse({ duplicate: false, transaction, adjustment });
+  await store.set(state);
+  return {duplicate:false, id:transaction.id, adjusted:Boolean(adjustment)};
 }
 
 async function handleApi(req, res, url) {
-  const pathname = decodeURIComponent(url.pathname);
+  const pathname = url.pathname;
+  const writing = req.method !== 'GET';
+  const ingest = req.method === 'POST' && pathname === '/api/ingest';
+  if (req.method === 'GET' && pathname === '/api/health') return sendJson(res, 200, {ok:true, time:new Date().toISOString()});
+  if (writing && !ingest) {
+    const origin = req.headers.origin;
+    const expectedOrigin = tunnel && req.headers.host === tunnel.host ? tunnel.origin :
+      (remote ? 'https://' : 'http://') + req.headers.host;
+    if ((origin && origin !== expectedOrigin) ||
+        (access && !origin) || req.headers['sec-fetch-site'] === 'cross-site') {
+      throw new AppError('ORIGIN', 'Open Khaata directly to make changes.', 403);
+    }
+  }
+  if (access && !ingest) {
+    if (pathname === '/api/login' && req.method === 'POST') {
+      access.login(req, res, (await readJson(req)).key);
+      return sendJson(res, 200, {ok:true});
+    }
+    if (!access.signedIn(req)) throw new AppError('LOGIN', 'Sign in to Khaata.', 401);
+    if (pathname === '/api/logout' && req.method === 'POST') {
+      access.logout(req, res);
+      return sendJson(res, 200, {ok:true});
+    }
+  }
+  if (ingest && access && !req.headers['x-ingest-token'] && !req.headers.authorization) {
+    throw new AppError('UNAUTHORIZED', 'Missing ingest token.', 401);
+  }
+  const store = local ?? await openLedger(database, {writing, expected:req.headers['if-match'], ingest}, validateLedger);
   const selectedPeriod = url.searchParams.get('period') || budgetPeriodOf(store.get());
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedPeriod)) throw new AppError('INVALID_PERIOD', 'Choose a valid month.');
-  const reply = (extra = {}) => stateResponse(extra, selectedPeriod);
-
-  if (req.method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
-  }
-
+  const reply = (extra = {}) => stateResponse(store, extra, selectedPeriod);
   if (req.method === 'GET' && pathname === '/api/sync') {
-    return sendJson(res, 200, cloudSync?.getStatus() ?? { enabled: false, state: 'disabled', pending: false });
+    return sendJson(res, 200, store.revision ? {enabled:true, state:'synced', primary:'neon', pending:false} :
+      cloudSync?.getStatus() ?? {enabled:false, state:'disabled', pending:false});
   }
 
   if (req.method === 'GET' && pathname === '/api/state') {
@@ -502,7 +537,7 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'POST' && pathname === '/api/setup') {
     const body = await readJson(req);
-    return sendJson(res, 200, handleSetup(body));
+    return sendJson(res, 200, await handleSetup(store, body));
   }
 
   if (req.method === 'POST' && pathname === '/api/restore') {
@@ -514,19 +549,19 @@ async function handleApi(req, res, url) {
     } catch {
       throw new AppError('INVALID_BACKUP', 'That backup could not be read by the app.', 400);
     }
-    store.set(restored);
-    return sendJson(res, 200, stateResponse());
+    await store.set(restored);
+    return sendJson(res, 200, stateResponse(store));
   }
 
   if (req.method === 'POST' && pathname === '/api/reset') {
-    store.set(createState());
+    await store.set(createState());
     return sendJson(res, 200, reply());
   }
 
   if (req.method === 'POST' && pathname === '/api/token') {
     const state = structuredClone(store.get());
     rotateIngestToken(state);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply());
   }
 
@@ -535,8 +570,8 @@ async function handleApi(req, res, url) {
     const state = structuredClone(store.get());
     const transaction = body.adjustmentId ? classifyAdjustment(state, body.adjustmentId, body) : addTransaction(state, body);
     settleFromTransaction(state, transaction, body);
-    store.set(state);
-    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
+    await store.set(state);
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse(store, { transaction }) : reply({ transaction }));
   }
 
   const reverseMatch = pathname.match(/^\/api\/transactions\/([^/]+)\/reverse$/);
@@ -544,7 +579,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const transaction = reversePayment(state, reverseMatch[1], body.amountPaise);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({transaction}));
   }
   const billMatch = pathname.match(/^\/api\/bills\/([^/]+)$/);
@@ -552,7 +587,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const bill = settleBill(state, billMatch[1], body);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({bill}));
   }
 
@@ -562,22 +597,22 @@ async function handleApi(req, res, url) {
     const state = structuredClone(store.get());
     const transaction = updateTransaction(state, txMatch[1], body);
     settleFromTransaction(state, transaction, body);
-    store.set(state);
-    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
+    await store.set(state);
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse(store, { transaction }) : reply({ transaction }));
   }
 
   if (txMatch && req.method === 'DELETE') {
     const state = structuredClone(store.get());
     const transaction = deleteTransaction(state, txMatch[1]);
-    store.set(state);
-    return sendJson(res, 200, transaction.startsCycle ? stateResponse({ transaction }) : reply({ transaction }));
+    await store.set(state);
+    return sendJson(res, 200, transaction.startsCycle ? stateResponse(store, { transaction }) : reply({ transaction }));
   }
 
   if (req.method === 'POST' && pathname === '/api/bucket-types') {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const bucketType = saveBucketType(state, body);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ bucketType }));
   }
 
@@ -585,7 +620,7 @@ async function handleApi(req, res, url) {
   if (btMatch && req.method === 'DELETE') {
     const state = structuredClone(store.get());
     const bucketType = deleteBucketType(state, btMatch[1]);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ bucketType }));
   }
 
@@ -602,8 +637,8 @@ async function handleApi(req, res, url) {
       if (!category || !['bill', 'loan'].includes(categoryType(category))) continue;
       settleBill(state, category.id, {period: planPeriod, amountPaise: category.targetPaise, settled: true});
     }
-    store.set(state);
-    return sendJson(res, 200, stateResponse({ plan: result }, planPeriod));
+    await store.set(state);
+    return sendJson(res, 200, stateResponse(store, { plan: result }, planPeriod));
   }
 
   if (req.method === 'POST' && pathname === '/api/allocate') {
@@ -621,7 +656,7 @@ async function handleApi(req, res, url) {
     if (period < current || period > nextMonth) throw new AppError('INVALID_PERIOD', 'Fund this cycle or the next one. Past budgets are available in History.');
     if (state.settings.planConfirmed === false) throw new AppError('PLAN_NOT_CONFIRMED', 'Review and save your plan first.');
     const allocation = allocateMonth(state, period, {partial: Boolean(body.partial)});
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ allocation }));
   }
 
@@ -629,7 +664,7 @@ async function handleApi(req, res, url) {
   if (undoMatch && req.method === 'POST') {
     const state = structuredClone(store.get());
     const allocation = undoAllocation(state, undoMatch[1]);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ allocation }));
   }
 
@@ -644,7 +679,7 @@ async function handleApi(req, res, url) {
       body.date
     );
     if (Object.hasOwn(body, 'openingCostPaise')) updateInvestmentHistory(state, investmentValueMatch[1], body.openingCostPaise);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ category }));
   }
 
@@ -653,7 +688,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const category = updateSavingOpening(state, savingOpeningMatch[1], body.openingSavedPaise);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ category }));
   }
 
@@ -662,7 +697,7 @@ async function handleApi(req, res, url) {
     const state = structuredClone(store.get());
     const balance = requirePaise(body.balancePaise, 'Bank balance', { min: 0 });
     const adjustment = reconcileBalance(state, balance, body.note);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ adjustment }));
   }
 
@@ -670,13 +705,13 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const move = moveBetweenEnvelopes(state, body);
-    store.set(state);
+    await store.set(state);
     return sendJson(res, 200, reply({ move }));
   }
 
   if (req.method === 'POST' && pathname === '/api/ingest') {
     const body = await readJson(req);
-    return sendJson(res, 200, handleIngest(req, url, body));
+    return sendJson(res, 200, await handleIngest(store, req, url, body));
   }
 
   throw new AppError('NOT_FOUND', 'Not found.', 404);
@@ -705,8 +740,17 @@ async function serveStatic(req, res, pathname) {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:");
+    const viaTunnel = tunnel && req.headers.host === tunnel.host;
+    if (remote || viaTunnel) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const url = new URL(req.url, 'http://localhost');
+    if (!remote && !viaTunnel && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host || '')) {
+      return sendJson(res, 403, {error:'Invalid local host.'});
+    }
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
     } else {
@@ -720,15 +764,14 @@ const server = createServer(async (req, res) => {
         details: error.details,
       });
     }
-    console.error(error);
+    console.error('Request failed:', error.name);
     return sendJson(res, 500, { error: 'Something went wrong on the server.' });
   }
 });
 
 server.listen(PORT, HOST, () => {
   console.log(`Khaata is running at http://${HOST}:${PORT}`);
-  console.log(`Data: ${DATA_FILE}`);
-  console.log(`Cloud sync: ${cloudSync ? 'enabled (Neon, in background)' : 'disabled (set DATABASE_URL to enable)'}`);
+  console.log(mode === 'neon' ? 'Storage: Neon primary' : 'Storage: ' + mode);
   cloudSync?.start();
 });
 server.on('close', () => { void cloudSync?.stop(); });

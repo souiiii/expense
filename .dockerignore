@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!server.js
+!lib/
+!lib/*.js
+!public/
+!public/*.js
+!public/*.svg
+!public/*.css
+!public/index.html

@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import {todayString} from '../lib/domain.js';
 const directory=await fs.mkdtemp(path.join(os.tmpdir(),'khaata-api-test-'));
 process.env.DATA_FILE=path.join(directory,'store.json');process.env.PORT='0';process.env.HOST='127.0.0.1';
-process.env.DATABASE_URL=''; // Never sync disposable tests to a configured cloud ledger.
+process.env.KHAATA_STORAGE='local';process.env.KHAATA_KEY_HASH='';process.env.DATABASE_URL=''; // Never sync disposable tests to a configured cloud ledger.
 const {server}=await import('../server.js');
 try {
  if(!server.listening)await once(server,'listening');

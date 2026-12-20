@@ -1,0 +1,18 @@
+[Unit]
+Description=Khaata dedicated HTTPS tunnel
+After=khaata-ledger.service
+
+[Service]
+WorkingDirectory=%h/khaata
+EnvironmentFile=%h/khaata/tunnel.env
+ExecStart=%h/khaata/ngrok http http://127.0.0.1:14321 --config=%h/khaata/ngrok.yml --inspect=false --log=stdout --log-format=json
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+UMask=0077
+CPUQuota=20%
+MemoryMax=160M
+TasksMax=48
+
+[Install]
+WantedBy=default.target

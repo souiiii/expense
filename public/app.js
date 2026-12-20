@@ -220,10 +220,27 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
   const sep = path.includes('?') ? '&' : '?';
   const response = await fetch(`${path}${sep}period=${period}`, {
     method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(method !== 'GET' && app.data?.ledgerRevision ? {'if-match': JSON.stringify(app.data.ledgerRevision)} : {})
+    },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const data = await response.json();
+  if (data.code === 'LOGIN') {
+    app.data = null;
+    app.dirty = app.modal = false;
+    $('#modal-root').innerHTML = '';
+    document.body.classList.remove('modal-open');
+    $('#app').innerHTML = `<main class="setup-sheet sign-in"><div class="setup-card">
+      <h2>Sign in to Khaata</h2>
+      <form data-form="login" method="post">
+        <label class="field"><span>Private sign-in key</span>
+          <input type="password" autocomplete="current-password" required name="key">
+        </label>
+        <button class="btn primary" type="submit">Sign in</button>
+      </form></div></main>`;
+  }
   if (!response.ok) throw new Error(data.error || 'Could not save. Try again.');
   if (data.state && (!data.state.derived?.safety || !data.state.derived?.fundingPreview || !data.state.derived?.investmentTotals)) {
     throw new Error('Khaata’s server is running an older version. Restart it with npm start, then reload this page.');
@@ -333,7 +350,7 @@ function setupView() {
           </div>
         </div>
       </div>
-      <p class="fine">Local storage with optional cloud sync · No bank login required</p>
+      <p class="fine">Private ledger · No bank login required</p>
     </div>
     <div class="setup-sheet">
       <div class="setup-card">
@@ -1608,11 +1625,11 @@ function settingsView() {
             <span class="settings-icon">${icon('up', 20)}</span>
             <span>
               <strong>Automatic bank / UPI alerts</strong>
-              <small>Optional local webhook for SMS or notification forwarders.</small>
+              <small>Optional webhook for SMS or notification forwarders.</small>
             </span>
           </summary>
           <div class="settings-card-body">
-            <label class="field"><span>Local POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
+            <label class="field"><span>POST endpoint</span><input readonly value="${esc(location.origin)}/api/ingest"></label>
             <label class="field"><span>Ingest token (x-ingest-token)</span><input readonly value="${esc(s.ingestToken)}"></label>
             ${button('Generate new token', 'token')}
           </div>
@@ -1634,7 +1651,8 @@ function settingsView() {
           </div>
         </details>
       </div>
-      <p class="fine settings-foot">Khaata saves locally in <code>data/store.json</code>. Cloud sync is optional.</p>
+      <p class="fine settings-foot">${app.data.ledgerRevision ? 'Changes save directly to Neon. An internet connection is required.' : 'Khaata saves locally in data/store.json.'}</p>
+      ${app.data.privateLogin ? button('Sign out', 'logout', '', 'ghost') : ''}
     </div>`;
 }
 
@@ -2398,6 +2416,10 @@ async function selectMonth(period) {
 async function handleAction(el) {
   const id = el.dataset.id;
   switch (el.dataset.action) {
+    case 'logout':
+      await api('/api/logout', {method:'POST'});
+      location.reload();
+      break;
     case 'nav':
       if (['plan','settings'].includes(el.dataset.view) && app.period !== currentMonth()) await selectMonth(currentMonth());
       navigate(el.dataset.view);
@@ -2706,7 +2728,10 @@ document.addEventListener('submit', async event => {
     }
     const data = new FormData(f);
     const form = f.dataset.form;
-    if (form === 'setup') {
+    if (form === 'login') {
+      await api('/api/login', {method:'POST', body:{key:data.get('key').trim()}});
+      location.reload();
+    } else if (form === 'setup') {
       if (paise(data.get('income')) <= 0) throw new Error('Enter your expected monthly salary.');
       await change('/api/setup', {
         mode: 'fresh',
@@ -3053,6 +3078,7 @@ window.addEventListener('beforeunload', event => {
 });
 
 window.addEventListener('hashchange', async () => {
+  if (!app.data) return;
   const next = location.hash.slice(1);
   if (next === app.view) return;
   if (app.dirty && !confirm('Discard unsaved plan changes?')) {
@@ -3069,12 +3095,31 @@ window.addEventListener('hashchange', async () => {
   render();
 });
 
-setInterval(async () => {
+// A forgotten visible tab should let the app host and Neon go idle.
+const idleAfter = 120000;
+let lastActivity = Date.now();
+let checkingLedger = false;
+function resumeLedger() {
+  const idle = Date.now() - lastActivity >= idleAfter;
+  lastActivity = Date.now();
+  if (idle && app.data?.ledgerRevision) void checkLedger();
+}
+for (const event of ['pointerdown', 'keydown', 'wheel']) {
+  document.addEventListener(event, resumeLedger, { passive: true });
+}
+window.addEventListener('focus', resumeLedger);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resumeLedger();
+});
+async function checkLedger() {
+  const previous = app.data;
+  if (checkingLedger || (previous?.ledgerRevision && Date.now() - lastActivity >= idleAfter)) return;
   if (!app.data || app.modal || app.dirty || app.busy || document.visibilityState !== 'visible' || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
   const period = app.period;
+  checkingLedger = true;
   try {
     const response = await api('/api/state');
-    if (app.modal || app.busy || app.dirty || app.period !== period) return;
+    if (!app.data || app.modal || app.busy || app.dirty || app.period !== period || app.data !== previous) return;
     if (app.data.derived.currentPeriod === period && response.state.derived.currentPeriod !== period) {
       await selectMonth(response.state.derived.currentPeriod);
       return;
@@ -3083,15 +3128,19 @@ setInterval(async () => {
       app.data = response.state;
       render();
     }
-  } catch {}
-}, 30000);
+  } catch {} finally {
+    checkingLedger = false;
+  }
+}
+setInterval(checkLedger, 30000);
 
 async function init() {
   // Let the server choose the current salary cycle on first load.
   try {
     await refresh();
   } catch (error) {
-    $('#app').innerHTML = `<div class="setup"><div class="setup-card"><h1>Couldn’t load Khaata</h1><p>${esc(error.message)}</p><button class="btn primary" onclick="location.reload()">Try again</button></div></div>`;
+    if ($('[data-form="login"]')) return;
+    $('#app').innerHTML = `<div class="setup"><div class="setup-card"><h1>Couldn’t load Khaata</h1><p>${esc(error.message)}</p><a class="btn primary" href="/">Try again</a></div></div>`;
   }
 }
 init();

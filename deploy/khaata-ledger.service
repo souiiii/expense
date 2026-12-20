@@ -1,0 +1,17 @@
+[Unit]
+Description=Khaata private ledger
+
+[Service]
+WorkingDirectory=%h/khaata/app
+EnvironmentFile=%h/khaata/ledger.env
+ExecStart=%h/.nvm/versions/node/v22.23.4/bin/node --permission --allow-fs-read=%h/khaata/app --max-old-space-size=128 server.js
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+UMask=0077
+CPUQuota=25%
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=default.target

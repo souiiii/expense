@@ -4959,3 +4959,7 @@ details[open] > summary::after {
     animation: none !important;
   }
 }
+
+.setup-sheet.sign-in {
+  min-height: 100dvh;
+}
