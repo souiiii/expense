@@ -1,0 +1,10 @@
+<resources>
+    <color name="forest">#133a29</color>
+    <style name="BaseTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/forest</item>
+        <item name="android:statusBarColor">@color/forest</item>
+        <item name="android:navigationBarColor">@color/forest</item>
+        <item name="android:colorAccent">@color/forest</item>
+    </style>
+    <style name="AppTheme" parent="BaseTheme"/>
+</resources>
