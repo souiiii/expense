@@ -307,7 +307,7 @@ function validateImportedState(data) {
 
 function requirePaise(value, label, { min = 0 } = {}) {
   const n = Number(value);
-  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min) {
+  if (value == null || String(value).trim() === '' || !Number.isSafeInteger(n) || n < min) {
     throw new AppError('INVALID_INPUT', `${label} must be a whole number of paise.`);
   }
   return n;
@@ -361,7 +361,7 @@ function handleSetup(body) {
 }
 
 function handleIngest(req, url, body) {
-  const state = store.get();
+  const state = structuredClone(store.get());
   const token =
     req.headers['x-ingest-token'] ||
     (typeof req.headers.authorization === 'string' && req.headers.authorization.replace(/^Bearer\s+/i, '')) ||
@@ -402,7 +402,7 @@ function handleIngest(req, url, body) {
 
   if (!externalId) {
     const recent = [...state.transactions].reverse().find((t) => {
-      if (t.source !== 'alert') return false;
+      if (t.source !== 'alert' || t.date !== date) return false;
       if (t.amountPaise !== amountPaise || t.direction !== direction || t.description !== description) {
         return false;
       }
@@ -417,7 +417,7 @@ function handleIngest(req, url, body) {
   let categoryId = body.categoryId ?? null;
   if (!categoryId && body.category) {
     categoryId = state.categories.find(
-      (c) => c.name.toLowerCase() === String(body.category).toLowerCase()
+      (c) => !c.archived && c.name.toLowerCase() === String(body.category).trim().toLowerCase()
     )?.id ?? null;
   }
   if (kind === 'expense' && !categoryId) {
@@ -468,7 +468,7 @@ function handleIngest(req, url, body) {
       ? null
       : reconcileBalance(state, targetBalancePaise, 'Auto-corrected from bank alert');
 
-  store.save();
+  store.set(state);
   return stateResponse({ duplicate: false, transaction, adjustment });
 }
 
@@ -515,7 +515,7 @@ async function handleApi(req, res, url) {
       throw new AppError('INVALID_BACKUP', 'That backup could not be read by the app.', 400);
     }
     store.set(restored);
-    return sendJson(res, 200, reply());
+    return sendJson(res, 200, stateResponse());
   }
 
   if (req.method === 'POST' && pathname === '/api/reset') {
@@ -593,6 +593,7 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const state = structuredClone(store.get());
     const wasCurrent = selectedPeriod === budgetPeriodOf(state);
+    if (selectedPeriod < budgetPeriodOf(state)) throw new AppError('HISTORICAL_PLAN', 'Return to this cycle before editing your plan.', 409);
     const result = savePlan(state, body);
     const planPeriod = wasCurrent ? budgetPeriodOf(state) : selectedPeriod;
     for (const raw of body.categories) {

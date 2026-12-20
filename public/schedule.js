@@ -64,6 +64,24 @@ export function billDate(period, dueDay, settings) {
   return day < usual ? onDay(shiftPeriod(period), day) : date;
 }
 
+// When the usual payday changes, the previous plan still owns its last
+// instalment. Include each due month after that through the new plan's end.
+function billingDates(period, dueDay, settings) {
+  const last = billDate(period, dueDay, settings);
+  if (!dueDay || !settings?.paydayCycles || !settings.paydayHistory?.some(h => h.from === period)) return [last];
+  const previous = billDate(shiftPeriod(period, -1), dueDay, settings);
+  if (last === previous) return [];
+  if (previous.slice(0,7) < period && last.slice(0,7) > period) return [onDay(period, dueDay), last];
+  return [last];
+}
+
+export function firstBillDate(category, period, settings, paidPaise = 0) {
+  const dates = billingDates(period, category.dueDay, settings)
+    .filter(date => amountInMonth(category, date.slice(0,7)) > 0);
+  if (dates.length === 2 && paidPaise >= amountInMonth(category, dates[0].slice(0,7))) return dates[1];
+  return dates[0] ?? billDate(period, category.dueDay, settings);
+}
+
 // A bill paid on its due date can fall on the other side of a shifted
 // payday. Keep that instalment tied to the plan that reserved it.
 export function paymentPeriodFor(date, category, settings) {
@@ -71,14 +89,19 @@ export function paymentPeriodFor(date, category, settings) {
   if (!period || !settings?.paydayCycles || !['bill', 'loan'].includes(category?.type)) return period;
   for (const offset of [0, -1, 1]) {
     const candidate = shiftPeriod(period, offset);
-    if (billDate(candidate, category.dueDay, settings) === date) return candidate;
+    if (billingDates(candidate, category.dueDay, settings).includes(date)) return candidate;
   }
   return period;
 }
 
 // Shared by the monthly plan preview and ledger. Amounts remain integer paise.
 export function scheduledAmount(category, period, settings) {
-  if (settings?.paydayCycles) period = billDate(period, category.dueDay, settings).slice(0, 7);
+  if (!settings?.paydayCycles) return amountInMonth(category, period);
+  return billingDates(period, category.dueDay, settings)
+    .reduce((sum,date) => sum + amountInMonth(category, date.slice(0,7)), 0);
+}
+
+function amountInMonth(category, period) {
   if (category.startPeriod && period < category.startPeriod) return 0;
   if (category.endPeriod && period > category.endPeriod) return 0;
   const frequency = category.frequency || 'monthly';
@@ -96,6 +119,9 @@ export function peakFixedPlan(categories, fromPeriod, settings) {
   const periodFor = n => `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`;
   const first = monthNumber(fromPeriod);
   const boundaries = new Set([first]);
+  for (const change of settings?.paydayHistory ?? []) {
+    if (monthNumber(change.from) >= first) boundaries.add(monthNumber(change.from));
+  }
   const fixed = categories.filter(c => c.kind === 'fixed');
   for (const c of fixed) {
     if (c.startPeriod) boundaries.add(Math.max(first, monthNumber(c.startPeriod) - (settings?.paydayCycles ? 1 : 0)));
@@ -110,4 +136,19 @@ export function peakFixedPlan(categories, fromPeriod, settings) {
     if (amountPaise > peak.amountPaise) peak = {amountPaise, period};
   }
   return peak;
+}
+
+// Apportion whole paise or hundredths of a percent. Ties follow plan order.
+export function splitUnits(total, weights) {
+  if (!weights.length) return [];
+  const units = weights.map(w => BigInt(Math.max(0, Math.round(w * 100))));
+  if (!units.some(Boolean)) units.fill(1n);
+  const sum = units.reduce((a,b) => a + b, 0n);
+  const products = units.map(w => w * BigInt(total));
+  const shares = products.map(n => Number(n / sum));
+  const left = total - shares.reduce((a,b) => a + b, 0);
+  const order = products.map((n,i) => ({i, fraction: Number(n % sum)}))
+    .sort((a,b) => b.fraction - a.fraction);
+  for (let i = 0; i < left; i++) shares[order[i].i]++;
+  return shares;
 }

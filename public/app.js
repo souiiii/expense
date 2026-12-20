@@ -1,4 +1,4 @@
-import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from './schedule.js';
+import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from './schedule.js';
 
 const app = {
   data: null,
@@ -216,9 +216,9 @@ const monthOptions = (selected, fundingOnly = false) =>
     .map(p => `<option value="${p}" ${p === selected ? 'selected' : ''}>${monthName(p)}</option>`)
     .join('');
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, period = app.period } = {}) {
   const sep = path.includes('?') ? '&' : '?';
-  const response = await fetch(`${path}${sep}period=${app.period}`, {
+  const response = await fetch(`${path}${sep}period=${period}`, {
     method,
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body)
@@ -1188,7 +1188,7 @@ function planRow(c) {
   const showOnboardingPaid = app.data.settings.planConfirmed === false && ['bill', 'loan'].includes(behavior);
   const pctVal = fixed ? 0 : Number(c.percent ?? 0);
 
-  const sameKindTypes = bucketTypes().filter(item => (item.kind === 'flex') === !fixed);
+  const sameKindTypes = bucketTypes().filter(item => item.behavior === behavior);
 
   return `
     <div class="plan-line ${fixed ? 'is-fixed-line' : 'is-flex-line'}" data-cat="${esc(c.id || '')}" data-type="${esc(behavior)}" data-bucket-type="${esc(bt.id)}" data-kind="${fixed ? 'fixed' : 'flex'}" data-locked="false" data-icon="${esc(c.icon || bt.icon || '🏷️')}" data-color="${esc(c.color || bt.color || '#23735f')}">
@@ -1201,12 +1201,12 @@ function planRow(c) {
         ${!fixed ? `
           <div class="plan-slider-wrap">
             <button type="button" class="lock-btn" data-action="lock-percent" title="Lock or unlock this bucket's percentage" aria-label="Lock percentage" aria-pressed="false">${icon('unlock', 17)}</button>
-            <input type="range" class="percent-slider" min="0" max="100" step="0.5" value="${esc(pctVal)}" aria-label="Percentage slider">
+            <input type="range" class="percent-slider" min="0" max="100" step="0.01" value="${esc(pctVal)}" aria-label="Percentage slider">
             <span class="plan-calc-rupees" data-plan-rupees></span>
           </div>` : ''}
         <div class="money-input">
           <span>${fixed ? '₹' : '%'}</span>
-          <input name="${fixed ? 'target' : 'percent'}" value="${fixed ? rupees(c.targetPaise || 0) : pctVal}" type="number" min="0" ${fixed ? 'step="10"' : 'max="100" step="1"'} inputmode="decimal" aria-label="${fixed ? 'Monthly amount' : 'Spending share'}" required>
+          <input name="${fixed ? 'target' : 'percent'}" value="${fixed ? rupees(c.targetPaise || 0) : pctVal}" type="number" min="0" ${fixed ? 'step="10"' : 'max="100" step="0.01"'} inputmode="decimal" aria-label="${fixed ? 'Monthly amount' : 'Spending share'}" required>
         </div>
         <button class="btn small ghost plan-opt-btn" type="button" data-action="row-options" aria-controls="${optionsId}" aria-expanded="${showOnboardingPaid ? 'true' : 'false'}" aria-label="Options for ${esc(c.name || 'bucket')}">Rules ${showOnboardingPaid ? '▴' : '▾'}</button>
       </div>
@@ -1264,90 +1264,32 @@ function planRow(c) {
  * Self-adjusting percentages: keeps all flexible spending buckets summing to 100%
  * whenever a slider or percentage input is changed, or when rows are added/removed.
  */
-function rebalancePercentages(changedRow = null, sourceInput = null) {
-  const f = $('#plan-form');
-  if (!f) return;
-  const flexRows = $$('.plan-line[data-kind="flex"]', f);
-  if (!flexRows.length) return;
-
-  const setRowPercent = (row, val) => {
-    const rounded = Math.max(0, Math.min(100, Math.round(val * 100) / 100));
-    const numInput = $('[name=percent]', row);
-    const slider = $('.percent-slider', row);
-    if (numInput && numInput !== sourceInput) numInput.value = rounded;
-    if (slider && slider !== sourceInput) slider.value = rounded;
+function rebalancePercentages(changedRow = null, sourceInput = null, evenly = false) {
+  const rows = $$('.plan-line[data-kind="flex"]', $('#plan-form'));
+  const value = row => Number($('[name=percent]', row).value || 0);
+  const write = (row, units) => {
+    const number = $('[name=percent]', row);
+    const percent = units / 100;
+    if (number !== sourceInput || value(row) !== percent) number.value = percent;
+    $('.percent-slider', row).value = percent;
   };
-
-  if (flexRows.length === 1) {
-    setRowPercent(flexRows[0], 100);
-    if (sourceInput) sourceInput.value = 100;
-    return;
+  const others = rows.filter(row => row !== changedRow);
+  const unlocked = others.filter(row => row.dataset.locked !== 'true');
+  const locked = others.filter(row => row.dataset.locked === 'true');
+  let available = Math.max(0, 10000 - locked.reduce((n,row) => n + Math.round(value(row) * 100), 0));
+  if (changedRow) {
+    const requested = Math.round(Number(sourceInput?.value ?? value(changedRow)) * 100);
+    const units = unlocked.length ? Math.max(0, Math.min(available, requested)) : available;
+    write(changedRow, units);
+    available -= units;
   }
-
-  if (!changedRow) {
-    const unlocked = flexRows.filter(r => r.dataset.locked !== 'true');
-    const lockedSum = flexRows.filter(r => r.dataset.locked === 'true').reduce((n, r) => n + Number($('[name=percent]', r)?.value || 0), 0);
-    const target = Math.max(0, 100 - lockedSum);
-    const targets = unlocked.length ? unlocked : flexRows;
-    const currentSum = targets.reduce((n, r) => n + Number($('[name=percent]', r)?.value || 0), 0);
-    let running = 0;
-    targets.forEach((row, idx) => {
-      if (idx === targets.length - 1) {
-        setRowPercent(row, Math.max(0, Math.round((target - running) * 100) / 100));
-      } else {
-        const cur = Number($('[name=percent]', row)?.value || 0);
-        const nextVal = currentSum > 0
-          ? Math.round(((cur / currentSum) * target) * 2) / 2
-          : Math.round((target / targets.length) * 2) / 2;
-        setRowPercent(row, nextVal);
-        running += nextVal;
-      }
-    });
-    return;
-  }
-
-  const rawValue = Number(sourceInput ? sourceInput.value : $('[name=percent]', changedRow)?.value || 0);
-  const otherRows = flexRows.filter(r => r !== changedRow);
-  const lockedOthers = otherRows.filter(r => r.dataset.locked === 'true');
-  const unlockedOthers = otherRows.filter(r => r.dataset.locked !== 'true');
-  const lockedSum = lockedOthers.reduce((n, r) => n + Number($('[name=percent]', r)?.value || 0), 0);
-  const maxAllowed = Math.max(0, Math.round((100 - lockedSum) * 100) / 100);
-
-  if (!unlockedOthers.length) {
-    setRowPercent(changedRow, maxAllowed);
-    if (sourceInput) sourceInput.value = maxAllowed;
-    return;
-  }
-
-  const clamped = Math.max(0, Math.min(maxAllowed, Number.isFinite(rawValue) ? rawValue : 0));
-  setRowPercent(changedRow, clamped);
-  if (sourceInput && Number(sourceInput.value) !== clamped) {
-    sourceInput.value = clamped;
-  }
-
-  const remainder = Math.max(0, Math.round((maxAllowed - clamped) * 100) / 100);
-  const otherSum = unlockedOthers.reduce((n, r) => n + Math.max(0, Number($('[name=percent]', r)?.value || 0)), 0);
-
-  let allocated = 0;
-  unlockedOthers.forEach((row, idx) => {
-    if (idx === unlockedOthers.length - 1) {
-      const lastVal = Math.max(0, Math.round((remainder - allocated) * 100) / 100);
-      setRowPercent(row, lastVal);
-    } else {
-      const cur = Math.max(0, Number($('[name=percent]', row)?.value || 0));
-      const nextVal = otherSum > 0
-        ? Math.round(((cur / otherSum) * remainder) * 2) / 2
-        : Math.round((remainder / unlockedOthers.length) * 2) / 2;
-      const bounded = Math.min(remainder - allocated, Math.max(0, nextVal));
-      setRowPercent(row, bounded);
-      allocated += bounded;
-    }
-  });
+  const shares = splitUnits(available, unlocked.map(row => evenly ? 1 : value(row)));
+  unlocked.forEach((row,i) => write(row, shares[i]));
 }
 
 function syncOverflow(form, input) {
   const fields = form.elements;
-  const row = $$('.plan-line',form).find(r => r.dataset.cat === fields.surplus.value);
+  const row = fields.surplus.value && $$('.plan-line',form).find(r => r.dataset.cat === fields.surplus.value);
   const panel = $('.overflow-rule',form);
   panel.hidden = !row || row.dataset.type !== 'saving';
   if (panel.hidden) return;
@@ -1364,7 +1306,8 @@ function syncOverflow(form, input) {
   }
   const limit = cap.value === '' ? null : paise(cap.value);
   const name = $('[name=name]',row).value;
-  const dest = choice.startsWith('new:') ? fields.overflowName.value : cat(choice)?.name || 'Unassigned';
+  const destination = choice && $$('.plan-line', form).find(r => r.dataset.cat === choice);
+  const dest = choice.startsWith('new:') ? fields.overflowName.value : destination ? $('[name=name]', destination).value : 'Unassigned';
   $('[data-flow-hint]',form).textContent = limit == null
     ? (choice ? 'Enter a cash limit to use overflow.' : 'No limit. All extra cash stays in ' + name + '.')
     : `Keep up to ${money(limit)} in ${name}. Extra cash goes to ${dest} when funding is complete. ` +
@@ -1422,7 +1365,7 @@ function updatePlanTotal() {
   const peak = peakFixedPlan(p.categories, currentMonth(), app.data.settings);
   const share = p.categories.filter(c => c.kind === 'flex').reduce((n, c) => n + c.percent, 0);
   const hasFlex = p.categories.some(c => c.kind === 'flex');
-  const shareValid = !hasFlex || Math.abs(share - 100) < 0.01;
+  const shareValid = !hasFlex || Math.round(share * 100) === 10000;
   const valid = p.monthlyIncomePaise > 0 && peak.amountPaise <= p.monthlyIncomePaise && shareValid;
   const income = p.monthlyIncomePaise || 0;
   const spending = Math.max(0, income - fixed);
@@ -1436,11 +1379,13 @@ function updatePlanTotal() {
     {label:'Investments', amount:investments, color:'#e54830'}
   ];
 
+  const amounts = splitUnits(spending, p.categories.filter(c => c.kind === 'flex').map(c => c.percent));
+  let flexIndex = 0;
   for (const [i, row] of $$('.plan-line', f).entries()) {
     const c = p.categories[i];
     $('.plan-name small', row).textContent = planRuleSummary(c);
     const preview = $('[data-plan-rupees]', row);
-    if (preview) preview.textContent = `≈ ${money(Math.round((spending * c.percent) / 100))} / mo`;
+    if (preview) preview.textContent = `≈ ${money(amounts[flexIndex++])} / mo`;
   }
 
   for (const section of $$('[data-bt-section]', f)) {
@@ -1797,7 +1742,7 @@ function openBucketType({ id, defaultKind } = {}) {
             <div data-bt-init-percent ${isInitialFlex ? '' : 'hidden'}>
               <label class="field">
                 <span>Spending share (%)</span>
-                <div class="money-input"><span>%</span><input name="initialPercent" type="number" min="0" max="100" step="1" value="10"></div>
+                <div class="money-input"><span>%</span><input name="initialPercent" type="number" min="0" max="100" step="0.01" value="10"></div>
               </label>
             </div>
           </div>
@@ -1849,7 +1794,7 @@ function openQuickAddBucket(preferredTypeId) {
       <div data-quick-percent ${isFlex ? '' : 'hidden'}>
         <label class="field">
           <span>Spending share (%) — other buckets will self-adjust to keep 100%</span>
-          <div class="money-input"><span>%</span><input name="percent" type="number" min="0" max="100" step="1" value="10"></div>
+          <div class="money-input"><span>%</span><input name="percent" type="number" min="0" max="100" step="0.01" value="10"></div>
         </label>
       </div>
       <div class="bt-rules-box">
@@ -2266,7 +2211,7 @@ function openBucket(id) {
     c.name,
     `<div class="bucket-modal-summary">
        <div>
-         <span class="eyebrow">${esc(bt.name)} · ${headlineLabel}</span>
+         <span class="eyebrow">${headlineLabel}</span>
          <p class="big-money ${headlineAmount < 0 ? 'negative' : ''}">${money(headlineAmount)}</p>
        </div>
        <div class="bucket-quick-actions">
@@ -2444,15 +2389,17 @@ function navigate(view) {
 async function selectMonth(period) {
   if (app.dirty && !confirm('Discard unsaved plan changes?')) return;
   app.dirty = false;
-  app.period = period;
-
-  await refresh();
+  const response = await api('/api/state', {period});
+  app.data = response.state;
+  app.period = response.state.derived.period;
+  render();
 }
 
 async function handleAction(el) {
   const id = el.dataset.id;
   switch (el.dataset.action) {
     case 'nav':
+      if (['plan','settings'].includes(el.dataset.view) && app.period !== currentMonth()) await selectMonth(currentMonth());
       navigate(el.dataset.view);
       break;
     case 'close':
@@ -2478,6 +2425,7 @@ async function handleAction(el) {
       openBucketType({ id, defaultKind: el.dataset.kind });
       break;
     case 'delete-bucket-type': {
+      if (app.dirty) throw new Error('Save your plan before removing a bucket type.');
       const bt = findBucketType(id);
       if (confirm(`Remove the "${bt?.name || 'selected'}" bucket type? Any empty buckets in it will be archived.`)) {
         await change(`/api/bucket-types/${id}`, undefined, 'DELETE');
@@ -2488,6 +2436,7 @@ async function handleAction(el) {
       break;
     }
     case 'quick-add-bucket':
+      if (app.period !== currentMonth()) await selectMonth(currentMonth());
       openQuickAddBucket(el.dataset.type);
       break;
     case 'expense':
@@ -2601,20 +2550,7 @@ async function handleAction(el) {
       break;
     }
     case 'even-percents': {
-      const f = $('#plan-form');
-      if (!f) break;
-      const flexRows = $$('.plan-line[data-kind="flex"]', f);
-      const unlocked = flexRows.filter(r => r.dataset.locked !== 'true');
-      if (!unlocked.length) break;
-      const lockedSum = flexRows.filter(r => r.dataset.locked === 'true').reduce((n, r) => n + Number($('[name=percent]', r)?.value || 0), 0);
-      const pool = Math.max(0, 100 - lockedSum);
-      let running = 0;
-      unlocked.forEach((row, idx) => {
-        const val = idx === unlocked.length - 1 ? Math.max(0, Math.round((pool - running) * 100) / 100) : Math.round((pool / unlocked.length) * 2) / 2;
-        running += val;
-        if ($('[name=percent]', row)) $('[name=percent]', row).value = val;
-        if ($('.percent-slider', row)) $('.percent-slider', row).value = val;
-      });
+      rebalancePercentages(null, null, true);
       app.dirty = true;
       updatePlanTotal();
       break;
@@ -2629,7 +2565,24 @@ async function handleAction(el) {
     case 'remove-row': {
       const row = el.closest('.plan-line');
       const wasFlex = row.dataset.kind === 'flex';
+      const form = row.closest('form');
+      if (wasFlex && $$('.plan-line[data-kind="flex"]', form).some(r => r !== row) &&
+          !$$('.plan-line[data-kind="flex"]', form).some(r => r !== row && r.dataset.locked !== 'true')) {
+        toast('Unlock another spending bucket to redistribute this share.', true);
+        break;
+      }
       row.remove();
+      if (row.dataset.cat) {
+        for (const select of [form.elements.surplus, form.elements.overflowTo]) {
+          for (const option of [...select.options]) {
+            if (option.value !== row.dataset.cat && !(option.value === 'type:' + row.dataset.bucketType &&
+              !$$('.plan-line', form).some(r => r.dataset.bucketType === row.dataset.bucketType))) continue;
+            if (option.selected) select.value = '';
+            option.remove();
+          }
+        }
+      }
+      syncOverflow(form);
       if (wasFlex) rebalancePercentages();
       app.dirty = true;
       updatePlanTotal();
@@ -2743,6 +2696,14 @@ document.addEventListener('submit', async event => {
   if (submit) submit.disabled = true;
   app.busy = true;
   try {
+    const missing = $$('input[required], select[required]', f).find(field =>
+      !field.disabled && !field.closest('[hidden]') && !field.value.trim());
+    if (missing) {
+      const details = missing.closest('details');
+      if (details) details.open = true;
+      missing.focus();
+      throw new Error('Fill in the required field. Enter 0 if the amount is zero.');
+    }
     const data = new FormData(f);
     const form = f.dataset.form;
     if (form === 'setup') {
@@ -2767,8 +2728,10 @@ document.addEventListener('submit', async event => {
       toast('Plan saved.');
     } else if (form === 'bucket-type') {
       if (app.view === 'plan' && app.dirty && $('#plan-form')) {
+        if (!confirm('Save your pending plan edits before changing the bucket type?')) return;
         await change('/api/plan', collectPlan(), 'PUT');
         app.dirty = false;
+        render();
       }
       const behavior = data.get('behavior');
       const initialBucketName = String(data.get('initialBucketName') || '').trim();
@@ -2804,25 +2767,14 @@ document.addEventListener('submit', async event => {
       const newPercent = isFlex ? (hasExistingFlex ? Math.max(0, Math.min(100, Number(data.get('percent') || 10))) : 100) : 0;
 
       if (isFlex && hasExistingFlex) {
-        const remainder = Math.max(0, 100 - newPercent);
-        const oldSum = flexCats.reduce((n, c) => n + c.percent, 0);
-        let running = 0;
-        flexCats.forEach((c, idx) => {
-          if (idx === flexCats.length - 1) {
-            c.percent = Math.max(0, Math.round((remainder - running) * 100) / 100);
-          } else {
-            const rawShare = oldSum > 0 ? Math.round(((c.percent / oldSum) * remainder) * 2) / 2 : Math.round((remainder / flexCats.length) * 2) / 2;
-            const nextP = Math.min(Math.max(0, remainder - running), Math.max(0, rawShare));
-            c.percent = nextP;
-            running += nextP;
-          }
-        });
+        const shares = splitUnits(Math.round((100 - newPercent) * 100), flexCats.map(c => c.percent));
+        flexCats.forEach((c,i) => { c.percent = shares[i] / 100; });
       }
 
       const targetPaise = isFlex ? 0 : paise(data.get('target') || 0);
       const rollover = data.get('rollover') === 'on';
       let capPaise = data.get('cap') === '' || data.get('cap') === null ? null : paise(data.get('cap'));
-      if (!isFlex && rollover && capPaise !== null && capPaise < targetPaise) {
+      if (!isFlex && bt?.behavior !== 'saving' && rollover && capPaise !== null && capPaise < targetPaise) {
         capPaise = targetPaise;
       }
 
@@ -2899,7 +2851,7 @@ document.addEventListener('submit', async event => {
       });
       close();
       render();
-      toast('Budget funded.');
+      toast(app.data.derived.allocation?.remainingPaise ? 'Partially funded. Top up when more cash arrives.' : 'Budget funded.');
     } else if (form === 'move') {
       await change('/api/move', {
         fromCategoryId: data.get('from') || null,
@@ -2928,6 +2880,7 @@ document.addEventListener('submit', async event => {
       render();
       toast('Savings balance updated.');
     } else if (form === 'worth') {
+      if (data.get('history') === 'existing' && !data.get('cost')) throw new Error('Enter the original cost or choose unknown history.');
       await change(`/api/investments/${f.dataset.id}/value`, {
         worthPaise: paise(data.get('worth')),
         date: data.get('valueDate'),
@@ -2948,6 +2901,7 @@ document.addEventListener('submit', async event => {
   } finally {
     app.busy = false;
     if (submit?.isConnected) submit.disabled = false;
+    if (f.id === 'plan-form' && f.isConnected) updatePlanTotal();
   }
 });
 
@@ -2987,10 +2941,19 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   try {
-    if (event.target.dataset.control === 'month') await selectMonth(event.target.value);
-    if (event.target.dataset.control === 'fund-month') {
-      await selectMonth(event.target.value);
-      openFunding();
+    if (['month','fund-month'].includes(event.target.dataset.control)) {
+      const picker = event.target;
+      if (app.busy) { picker.value = app.period; return; }
+      app.busy = true;
+      picker.disabled = true;
+      try {
+        await selectMonth(picker.value);
+        if (picker.dataset.control === 'fund-month' && picker.isConnected) openFunding();
+      } finally {
+        app.busy = false;
+        picker.value = app.period;
+        picker.disabled = false;
+      }
     }
     if (event.target.dataset.control === 'filter') {
       app.filter = event.target.value;
@@ -3089,7 +3052,7 @@ window.addEventListener('beforeunload', event => {
   }
 });
 
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', async () => {
   const next = location.hash.slice(1);
   if (next === app.view) return;
   if (app.dirty && !confirm('Discard unsaved plan changes?')) {
@@ -3097,6 +3060,11 @@ window.addEventListener('hashchange', () => {
     return;
   }
   app.dirty = false;
+  close();
+  if (['plan','settings'].includes(next) && app.period !== currentMonth()) {
+    try { await selectMonth(currentMonth()); }
+    catch (error) { location.hash = app.view; toast(error.message, true); return; }
+  }
   app.view = Object.hasOwn(views, next) ? next : 'dashboard';
   render();
 });

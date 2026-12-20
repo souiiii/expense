@@ -1,4 +1,4 @@
-import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
+import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 // Runs against a disposable ledger; never opens data/store.json.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -26,6 +26,8 @@ try {
  assert.equal((await request('/api/allocate',{period})).status,400);
  let p={monthlyIncomePaise:10000000,paydayDay:31,surplusCategoryId:'emergency',categories:setup.state.categories};
  p.categories.find(c=>c.id==='rent').targetPaise=2500000;
+ assert.equal((await request('/api/plan',p,'PUT',shiftPeriod(period,-1))).status,409);
+ assert.equal((await request('/api/reconcile',{balancePaise:null})).status,400);
  await ok('/api/plan',p,'PUT');
  await ok('/api/transactions',{date:today,kind:'expense',direction:'out',categoryId:'rent',amountPaise:1800000,description:'Actual rent settled',settleBill:true});
  let funded=await ok('/api/allocate',{period});
@@ -96,7 +98,7 @@ try {
  // Execute all view functions without a browser. This catches template/runtime
  // errors; visual layout and native input behavior still need browser QA.
  const nodes=Object.fromEntries(['#app','#modal-root','#toast-root'].map(id=>[id,{innerHTML:'',append(){}}]));
- const context=vm.createContext({paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
+ const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,Intl,Date,JSON,Number,String,Math,Set,Map,FormData,confirm:()=>true,
   location:{origin:base,hash:'#dashboard'},sessionStorage:{getItem:()=>null,setItem(){}},
   window:{addEventListener(){},scrollTo(){}},document:{querySelector:s=>nodes[s]||null,querySelectorAll:()=>[],addEventListener(){},body:{classList:{add(){},remove(){}}},visibilityState:'hidden',activeElement:null},
   setInterval(){},setTimeout(){},fetch:(url,options)=>fetch(`${base}${url}`,options)});

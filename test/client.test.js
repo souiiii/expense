@@ -1,4 +1,4 @@
-import {paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
+import {splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount, peakFixedPlan, cycleOf, cycleStart, cycleEnd, shiftPeriod} from '../public/schedule.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -9,7 +9,7 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/, '').replace(/init\(\);\s*$/,'');
 function client(payload){
  const nodes={'#modal-root':{innerHTML:''}};
- const context=vm.createContext({paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
+ const context=vm.createContext({splitUnits, paymentPeriodFor, salaryPeriodFor, scheduledAmount,peakFixedPlan,cycleOf,cycleStart,cycleEnd,shiftPeriod,nodes,location:{hash:''},sessionStorage:{getItem:()=>null},document:{addEventListener(){},querySelector:s=>nodes[s]||null,body:{classList:{add(){}}}},window:{addEventListener(){}},setInterval(){},setTimeout(){},fetch:async()=>({ok:true,json:async()=>payload})});
  vm.runInContext(source,context);
  return context;
 }
@@ -105,4 +105,18 @@ test('the transaction date and picker use the salary cycle spanning New Year',()
  context.form.elements.date.value='2027-01-19';
  vm.runInContext("syncTransactionPeriod(form,'date')",context);
  assert.equal(context.form.elements.budgetPeriod.value,'2027-01');
+});
+
+test('plan save accepts exactly 100% and rejects a missing hundredth',()=>{
+ const context=client({});
+ context.reviewState=clientState(createState({onboarded:true}));
+ const submit={};
+ context.nodes['#plan-form']={querySelectorAll:()=>[],querySelector:s=>s==='button[type=submit]'?submit:null};
+ context.nodes['#plan-summary']={};
+ vm.runInContext(`app.data=reviewState;app.period=currentMonth();
+   collectPlan=()=>({monthlyIncomePaise:10000000,categories:app.data.categories});
+   updatePlanTotal()`,context);
+ assert.equal(submit.disabled,false);
+ vm.runInContext("app.data.categories.find(c=>c.kind==='flex').percent-=0.01;updatePlanTotal()",context);
+ assert.equal(submit.disabled,true);
 });

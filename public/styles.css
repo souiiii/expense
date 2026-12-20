@@ -1208,6 +1208,10 @@ select optgroup {
   flex-wrap: wrap;
 }
 
+.section-masthead-actions .btn.plain {
+  min-height: 33px;
+}
+
 .spent-pill {
   padding: 5px 11px;
   border-radius: var(--radius-sharp);
@@ -1974,6 +1978,7 @@ svg {
 }
 
 .bucket-row.commitment {
+  container-type: inline-size;
   padding: 15px 18px;
   border: var(--border-ink-2);
   border-radius: var(--radius-card);
@@ -1981,6 +1986,35 @@ svg {
   color: var(--ink);
   box-shadow: var(--shadow-sm);
   transition: transform 0.13s ease, box-shadow 0.13s ease;
+}
+
+.commitment > .btn {
+  flex: 0 0 110px;
+  justify-content: center;
+}
+
+@container (min-width: 465px) {
+  .commitment .bucket-copy {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+  .commitment .between {
+    display: contents;
+  }
+  .commitment .commitment-amount {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@container (width < 465px) {
+  .commitment .between {
+    flex-direction: column;
+    align-items: start;
+  }
 }
 
 .bucket-row.commitment:hover {
@@ -4126,7 +4160,7 @@ svg {
 /* Bucket Modal Details */
 .bucket-modal-summary {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 16px;
@@ -4136,14 +4170,21 @@ svg {
   background: var(--paper);
 }
 
+.bucket-modal-summary .eyebrow {
+  display: block;
+}
+
 .bucket-modal-summary .big-money {
   margin-bottom: 0;
+  overflow-wrap: anywhere;
 }
 
 .bucket-quick-actions {
   display: flex;
+  flex-direction: column;
+  flex: none;
+  max-width: 100%;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .bill-status-form {
@@ -4783,10 +4824,7 @@ details[open] > summary::after {
   }
   .bucket-modal-summary {
     flex-direction: column;
-  }
-  .commitment .between {
-    flex-direction: column;
-    align-items: start;
+    align-items: stretch;
   }
   .band-index {
     display: none;
@@ -4794,6 +4832,28 @@ details[open] > summary::after {
 }
 
 @media (max-width: 460px) {
+  .section-masthead-actions {
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 8px 14px;
+  }
+  .section-masthead-actions .spent-pill {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .settings-card-head .settings-copy {
+    flex-basis: calc(100% - 52px);
+  }
+  .settings-card-head > .btn {
+    width: 100%;
+  }
+  .modal-head h2,
+  .bt-rules-box .eyebrow,
+  .bill-status-form h3,
+  .plan-advanced-head h3,
+  .investment-panel .panel-head h2 {
+    text-wrap: balance;
+  }
   .tx-pill {
     flex-basis: 26%;
   }
@@ -4815,7 +4875,25 @@ details[open] > summary::after {
   }
 }
 
+@media (max-width: 385px) {
+  .investment-actions,
+  .bt-settings-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .investment-actions > .btn:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .bt-settings-actions .btn {
+    padding-inline: 6px;
+    white-space: normal;
+  }
+}
+
 @media (max-width: 370px) {
+  .recent-head h2 {
+    font-size: 22px;
+  }
   .setup-art h1 {
     font-size: min(54px, 15vw);
   }
@@ -4851,6 +4929,9 @@ details[open] > summary::after {
     gap: 10px;
   }
   .bucket-row.commitment .bucket-main {
+    flex-basis: 100%;
+  }
+  .commitment > .btn {
     flex-basis: 100%;
   }
   .cash-actions {

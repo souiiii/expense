@@ -86,3 +86,37 @@ test('changing payday keeps the funded start and moves the next boundary',t=>{
   assert.equal(cycleOf('2027-01-04',s.settings),'2026-12');
   assert.equal(cycleOf('2027-01-05',s.settings),'2027-01');
 });
+
+test('moving the usual payday earlier does not fund the same January rent twice', t => {
+  const s=ledger(t);
+  const rent=s.categories.find(c=>c.id==='rent');
+  rent.dueDay=10;
+  allocateMonth(s);
+  savePlan(s,{...s.settings,paydayDay:5,categories:s.categories});
+  assert.equal(scheduledAmount(rent,'2027-01',s.settings),0);
+  assert.equal(scheduledAmount(rent,'2027-02',s.settings),rent.targetPaise);
+  t.mock.timers.setTime(noon('2027-01-05'));
+  addTransaction(s,{kind:'income',direction:'in',salaryPeriod:'2027-01',description:'Salary',amountPaise:10000000});
+  allocateMonth(s);
+  t.mock.timers.setTime(noon('2027-01-10'));
+  const tx=addTransaction(s,{categoryId:'rent',kind:'expense',description:'Rent',amountPaise:rent.targetPaise});
+  assert.equal(tx.budgetPeriod,'2026-12');
+  assert.equal(s.categories.find(c=>c.id==='rent').balancePaise,0);
+});
+
+test('moving payday later protects the intervening rent and counts each scheduled instalment once', t => {
+  const s=ledger(t,'2026-12-05');
+  s.settings.paydayDay=5;
+  const rent=s.categories.find(c=>c.id==='rent');
+  rent.dueDay=10;
+  allocateMonth(s);
+  savePlan(s,{...s.settings,paydayDay:19,categories:s.categories});
+  assert.equal(scheduledAmount(rent,'2027-01',s.settings),rent.targetPaise*2);
+  assert.equal(scheduledAmount({...rent,frequency:'once',startPeriod:'2027-01'},'2027-01',s.settings),rent.targetPaise);
+  assert.equal(clientState(s).derived.safety.upcomingBillGapPaise,rent.targetPaise);
+  t.mock.timers.setTime(noon('2027-01-10'));
+  const tx=addTransaction(s,{categoryId:'rent',kind:'expense',description:'Rent',amountPaise:rent.targetPaise});
+  assert.equal(tx.budgetPeriod,'2027-01');
+  assert.equal(clientState(s).derived.safety.upcomingBillGapPaise,0);
+  assert.equal(monthlyCommitments(s,'2027-01').find(c=>c.categoryId==='rent').dueDate,'2027-02-10');
+});
