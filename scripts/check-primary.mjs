@@ -47,6 +47,8 @@ try {
   const header = login.headers.get('set-cookie');
   assert.match(header,/Secure; HttpOnly; SameSite=Strict/);
   cookie = header.split(';')[0];
+  const ticket = (await (await call('state',undefined,{'x-khaata-offline':'1'})).json()).expenseTicket;
+  assert.match(ticket,/^[a-f0-9]{64}$/);
   const initial = await (await call('state')).json();
   assert.equal(initial.state.ledgerRevision,revision);
   assert.equal(stateHash(await (await call('export')).json()),stateHash(state));
@@ -76,6 +78,35 @@ try {
   assert.equal(result.state,undefined);
   assert.equal((await (await call('ingest',alert,token)).json()).duplicate,true);
   assert.equal(writes,2);
+  const offline = {...edit,ledger:state.settings.createdAt,date:new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}),id:randomUUID()};
+  const scoped={'x-expense-ticket':ticket};
+  assert.equal((await call('state',undefined,scoped)).status,401);
+  assert.equal((await call('expenses/sync',offline)).status,401);
+  assert.equal((await call('expenses/sync',offline,{'x-expense-ticket':'0'.repeat(64)})).status,401);
+  const before=state.transactions.length;
+  fault='concurrent';
+  assert.equal((await call('expenses/sync',offline,scoped)).status,409);
+  fault=null;
+  // Lose the acknowledgement and retry the same operation twice.
+  assert.equal((await call('expenses/sync',offline,scoped)).status,200);
+  for(let i=0;i<2;i++) assert.deepEqual(await (await call('expenses/sync',offline,scoped)).json(),{saved:offline.id});
+  assert.equal(state.transactions.length,before+1);
+  assert.equal((await call('expenses/sync',{...offline,amountPaise:2},scoped)).status,409);
+  assert.equal((await call('expenses/sync',{...offline,id:randomUUID()},scoped)).status,200);
+  assert.equal(state.transactions.length,before+2);
+  assert.equal((await call('expenses/sync',{...offline,id:randomUUID(),categoryId:'missing'},scoped)).status,400);
+  assert.equal((await call('expenses/sync',{...offline,ledger:'other'},scoped)).status,400);
+  assert.equal(writes,4);
+  // Even if a user deletes the original expense, an old retry cannot recreate it.
+  const original=state.transactions[before];
+  const reLogin=await call('login',{key});
+  cookie=reLogin.headers.get('set-cookie').split(';')[0];
+  const removed=await fetch(base+'/api/transactions/'+original.id,{method:'DELETE',headers:{origin:base,cookie,'if-match':JSON.stringify(revision)}});
+  assert.equal(removed.status,200);
+  assert.equal((await call('expenses/sync',offline,scoped)).status,200);
+  assert.equal(state.transactions.length,before+1);
+  assert.equal(writes,5);
+  console.log('Passed expense replay, collisions, distinct identical purchases, stale revisions and restricted background access.');
   console.log('Passed primary storage, login, export, stale writes, failure handling, logout and bank alerts.');
 } finally {
   server.close();

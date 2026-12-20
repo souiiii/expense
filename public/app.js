@@ -216,11 +216,93 @@ const monthOptions = (selected, fundingOnly = false) =>
     .map(p => `<option value="${p}" ${p === selected ? 'selected' : ''}>${monthName(p)}</option>`)
     .join('');
 
+// Only the signed Android package exposes this encrypted store.
+const mobileStore = window.KhaataExpenses;
+let offlineView = false, queueVersion = mobileStore?.pending() || '', refreshNeeded = false, cacheFailed = false;
+function waitingExpenses() {
+  const raw = mobileStore.pending();
+  if (!raw) throw new Error('Can’t read saved expenses. Keep this app installed and retry.');
+  return JSON.parse(raw).sort((a,b) => a.queuedAt - b.queuedAt);
+}
+function showSync() {
+  if (!mobileStore || !app.data) return;
+  const main = $('.main');
+  if (!main) return;
+  let status = $('#expense-sync');
+  if (!status) {
+    status = document.createElement('button');
+    status.id='expense-sync';
+    status.className='btn ghost wide';
+    status.dataset.action='expense-sync';
+    status.style.cssText='height:auto;white-space:normal;margin:12px 0;line-height:1.5';
+    main.prepend(status);
+  }
+  let rows;
+  try { rows = waitingExpenses(); } catch (error) {
+    status.hidden=false;
+    status.textContent=error.message;
+    return;
+  }
+  const total = rows.reduce((sum,r)=>sum+r.amountPaise,0);
+  const label = rows.some(r=>r.error) ? 'Review expenses' : 'Pending';
+  status.hidden = !rows.length && !offlineView && !cacheFailed && !refreshNeeded;
+  status.textContent = [
+    offlineView ? 'Offline · Last saved balances' : '',
+    rows.length ? label+' ('+rows.length+') · '+money(total)+' · View' : '',
+    refreshNeeded && !offlineView ? 'Refreshing balances' : '',
+    cacheFailed ? 'Offline storage unavailable' : ''
+  ].filter(Boolean).join(' · ');
+}
+function reviewExpenses() {
+  const rows = waitingExpenses();
+  modal('Expense sync',`<p class="hint">Balances reflect the last server update. Pending expenses sync automatically when connected.</p>
+    ${rows.map(r=>`<div class="setup-note"><strong>${esc(r.description)} · ${money(r.amountPaise)}</strong>
+    <p>${esc(r.date)} · ${esc(r.bucket)} · ${esc(r.error || 'Waiting for confirmation')}</p>
+    ${r.error ? button('Discard rejected entry','expense-discard','data-id="'+esc(r.id)+'"','ghost small') : ''}</div>`).join('')}
+    ${button('Retry sync','expense-retry','','primary wide')}`);
+}
+function watchExpenses() {
+  if (!mobileStore || !app.data) return;
+  const version = mobileStore.pending();
+  if (version !== queueVersion) {
+    const previous = queueVersion;
+    queueVersion = version;
+    if (previous && previous !== '[]') refreshNeeded=true;
+    showSync();
+  }
+  if (refreshNeeded && !checkingLedger && !app.modal && !app.busy && !app.dirty && !offlineView) {
+    lastActivity=Date.now();
+    void checkLedger();
+  }
+}
+function saveExpense(body,c) {
+  if (!Number.isSafeInteger(body.amountPaise) || body.amountPaise<=0) throw new Error('Enter a positive amount.');
+  if (!body.description?.trim() || body.description.trim().length>120) throw new Error('Enter a name up to 120 characters.');
+  if (!body.date || body.date>today() || body.date<(app.data.settings.openingDate||'') || body.date<(app.data.historyStartsAt||'')) throw new Error('Choose a valid date within your ledger.');
+  if (!c || c.archived || !['bill','spending'].includes(type(c))) throw new Error('Choose an active spending or bill bucket.');
+  if (!mobileStore.enqueue(JSON.stringify({...body,bucket:c.name,ledger:app.data.settings.createdAt})))
+    throw new Error('Not saved. Reconnect and refresh Khaata to enable offline storage.');
+  close();
+  queueVersion = mobileStore.pending();
+  if (queueVersion==='[]') refreshNeeded=true;
+  showSync();
+  toast('Saved on this phone · Sync pending');
+}
+
+function deviceGate(action) {
+  if (typeof navigator === 'undefined' || !/^KhaataAndroid\/1\.[12]$/.test(navigator.userAgent)) return false;
+  location.href = '/__device/' + action;
+  return true;
+}
+
 async function api(path, { method = 'GET', body, period = app.period } = {}) {
   const sep = path.includes('?') ? '&' : '?';
+  if (mobileStore && !navigator.onLine) throw new Error('Offline. Only new expenses can be saved right now.');
+  const beforeSync = mobileStore?.pending();
   const response = await fetch(`${path}${sep}period=${period}`, {
     method,
     headers: {
+      ...(mobileStore && path === '/api/state' ? {'x-khaata-offline':'1'} : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(method !== 'GET' && app.data?.ledgerRevision ? {'if-match': JSON.stringify(app.data.ledgerRevision)} : {})
     },
@@ -228,6 +310,7 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
   });
   const data = await response.json();
   if (data.code === 'LOGIN') {
+    if (deviceGate('expired')) throw new Error('Unlock Khaata to continue.');
     app.data = null;
     app.dirty = app.modal = false;
     $('#modal-root').innerHTML = '';
@@ -245,6 +328,16 @@ async function api(path, { method = 'GET', body, period = app.period } = {}) {
   if (data.state && (!data.state.derived?.safety || !data.state.derived?.fundingPreview || !data.state.derived?.investmentTotals)) {
     throw new Error('Khaata’s server is running an older version. Restart it with npm start, then reload this page.');
   }
+  if (mobileStore && data.state) {
+    offlineView=false;
+    if (path==='/api/state') refreshNeeded = beforeSync !== mobileStore.pending();
+    if (data.state.derived.currentPeriod===data.state.derived.period) {
+      const copy=JSON.parse(JSON.stringify(data.state));
+      delete copy.settings.ingestToken;
+      cacheFailed=!mobileStore.cache(JSON.stringify(copy), data.expenseTicket || '');
+    }
+    showSync();
+  }
   return data;
 }
 
@@ -255,6 +348,8 @@ async function refresh() {
 }
 
 async function change(path, body, method = 'POST') {
+  if (mobileStore && ['/api/setup','/api/reset','/api/restore'].includes(path) && waitingExpenses().length)
+    throw new Error('Sync or review pending expenses before replacing your ledger.');
   const response = await api(path, { method, body });
   if (response.state) {
     app.data = response.state;
@@ -412,6 +507,7 @@ function render() {
   const content = {dashboard: dashboardView, plan: planView, wealth: wealthView, transactions: activityView, settings: settingsView};
   const existingShell = $('.shell');
   const existingView = existingShell && $('.view', existingShell);
+  const entering = !existingShell || !existingShell.classList.contains('view-' + app.view);
   if (existingShell && existingView) {
     existingShell.className = `shell view-${app.view}`;
     for (const item of $$('.nav-item', existingShell)) {
@@ -452,12 +548,22 @@ function render() {
       </div>`;
   }
 
+  const view = $('.view');
+  if (entering && view?.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    view.animate([{opacity:0.25, transform:'translateY(9px)'}, {opacity:1, transform:'none'}],
+      {duration:240, easing:'cubic-bezier(.2,.75,.25,1)'});
+    for (const bar of $$('.bar > span',view)) {
+      bar.animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],
+        {duration:430, delay:50, fill:'backwards', easing:'ease-out'});
+    }
+  }
   if (app.view === 'plan') {
     const form = $('#plan-form');
     if (form) syncOverflow(form);
     updatePlanTotal();
   }
   if (app.view === 'transactions') filterActivity();
+  showSync();
 }
 
 function pageHead(title, sub = '', rightContent = '', kicker = '') {
@@ -2416,9 +2522,19 @@ async function selectMonth(period) {
 async function handleAction(el) {
   const id = el.dataset.id;
   switch (el.dataset.action) {
+    case 'expense-sync': reviewExpenses(); break;
+    case 'expense-retry':
+      close(); mobileStore.retry(); refreshNeeded=true; lastActivity=Date.now();
+      await refresh(); break;
+    case 'expense-discard':
+      if (confirm('Remove this rejected expense from this phone?')) {
+        mobileStore.discard(id); close(); showSync();
+      }
+      break;
     case 'logout':
+      if (mobileStore && waitingExpenses().length) throw new Error('Sync or review pending expenses before signing out.');
       await api('/api/logout', {method:'POST'});
-      location.reload();
+      if (!deviceGate('logout')) location.reload();
       break;
     case 'nav':
       if (['plan','settings'].includes(el.dataset.view) && app.period !== currentMonth()) await selectMonth(currentMonth());
@@ -2856,6 +2972,10 @@ document.addEventListener('submit', async event => {
       }
       if (body.salaryPeriod && Date.parse(cycleStart(body.salaryPeriod, app.data.settings)) - Date.parse(body.date) > 14 * 86400000 &&
           !confirm('This is more than two weeks early. Start another salary cycle on ' + shortDate(body.date) + '?')) return;
+      if (mobileStore && !f.dataset.id && !body.adjustmentId && data.get('txType')==='expense') {
+        saveExpense(body,c);
+        return;
+      }
       await change(f.dataset.id ? `/api/transactions/${f.dataset.id}` : '/api/transactions', body, f.dataset.id ? 'PUT' : 'POST');
       close();
       render();
@@ -3119,7 +3239,10 @@ async function checkLedger() {
   checkingLedger = true;
   try {
     const response = await api('/api/state');
-    if (!app.data || app.modal || app.busy || app.dirty || app.period !== period || app.data !== previous) return;
+    if (!app.data || app.modal || app.busy || app.dirty || app.period !== period || app.data !== previous) {
+      if (mobileStore && app.data && response.state.ledgerRevision !== app.data.ledgerRevision) refreshNeeded=true;
+      return;
+    }
     if (app.data.derived.currentPeriod === period && response.state.derived.currentPeriod !== period) {
       await selectMonth(response.state.derived.currentPeriod);
       return;
@@ -3128,17 +3251,39 @@ async function checkLedger() {
       app.data = response.state;
       render();
     }
-  } catch {} finally {
+  } catch {
+    if (mobileStore && app.data) {offlineView=true;showSync();}
+  } finally {
     checkingLedger = false;
   }
 }
 setInterval(checkLedger, 30000);
+if (mobileStore) {
+  setInterval(watchExpenses,2000);
+  window.addEventListener('offline',()=>{offlineView=true;showSync();});
+  window.addEventListener('online',()=>{
+    mobileStore.retry();
+    lastActivity=Date.now();
+    void checkLedger();
+  });
+}
 
 async function init() {
   // Let the server choose the current salary cycle on first load.
   try {
     await refresh();
+    if (mobileStore) { queueVersion=mobileStore.pending(); mobileStore.retry(); }
   } catch (error) {
+    if (mobileStore && error.message!=='Unlock Khaata to continue.') {
+      const cached=mobileStore.snapshot();
+      if (cached) {
+        offlineView=true;
+        app.data=JSON.parse(cached);
+        app.period=app.data.derived.period;
+        render();
+        return;
+      }
+    }
     if ($('[data-form="login"]')) return;
     $('#app').innerHTML = `<div class="setup"><div class="setup-card"><h1>Couldn’t load Khaata</h1><p>${esc(error.message)}</p><a class="btn primary" href="/">Try again</a></div></div>`;
   }

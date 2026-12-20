@@ -12,7 +12,9 @@ tmp=$(mktemp -d "$out/work.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/classes"
 aapt2 compile --dir res -o "$tmp/res.zip"
-aapt2 link -I "$sdk" --manifest AndroidManifest.xml "$tmp/res.zip" -o "$tmp/base.apk"
+mkdir "$tmp/assets"
+cp ../public/{index.html,app.js,schedule.js,styles.css,favicon.svg,hills.svg} "$tmp/assets/"
+aapt2 link -A "$tmp/assets" -I "$sdk" --manifest AndroidManifest.xml "$tmp/res.zip" -o "$tmp/base.apk"
 javac -source 8 -target 8 -bootclasspath "$sdk:$BUILD_TOOLS/core-lambda-stubs.jar" -encoding UTF-8 -d "$tmp/classes" src/*.java
 d8 --lib "$sdk" --min-api 26 --output "$tmp" "$tmp"/classes/app/khaata/personal/*.class
 (cd "$tmp" && zip -q base.apk classes.dex)

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { ledgerSchedule, paymentTotal, replayBudgets } from './lib/budget.js';
 import { createAccess } from './lib/access.js';
 import { openLedger } from './lib/primary.js';
@@ -135,6 +135,9 @@ function validateImportedState(data) {
   ) {
     throw new AppError('INVALID_BACKUP', 'That backup is missing settings, buckets, transactions or divisions.', 400);
   }
+  if (data.expenseReceipts != null && (typeof data.expenseReceipts !== 'object' || Array.isArray(data.expenseReceipts) ||
+      Object.values(data.expenseReceipts).some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))))
+    throw new AppError('INVALID_BACKUP','Invalid mobile sync history.');
   const settings = data.settings;
   // These are computed for the browser and must never override the ledger.
   delete settings.salaryStarts;
@@ -332,7 +335,9 @@ function parseRupees(value) {
 }
 
 function stateResponse(store, extra = {}, period = budgetPeriodOf(store.get())) {
-  return { state: {...clientState(store.get(), period), ledgerRevision:store.revision, privateLogin:Boolean(access)}, ...extra };
+  const state = clientState(store.get(),period);
+  delete state.expenseReceipts;
+  return {state:{...state,ledgerRevision:store.revision,privateLogin:Boolean(access)},...extra};
 }
 
 function settleFromTransaction(state, transaction, body) {
@@ -484,12 +489,48 @@ async function handleIngest(store, req, url, body) {
   return {duplicate:false, id:transaction.id, adjusted:Boolean(adjustment)};
 }
 
+// The background worker may append ordinary expenses only. Its token cannot
+// read the ledger, edit history, or authorize a different ledger after reset.
+function expenseTicket(state) {
+  if (!access || !state.settings.createdAt) return null;
+  return createHmac('sha256', process.env.KHAATA_KEY_HASH)
+    .update('expense-v1:' + state.settings.createdAt + ':' + state.settings.ingestToken).digest('hex');
+}
+
+async function syncExpense(store, body, res) {
+  const {id, amountPaise, description, date, categoryId, notes, periodPinned, budgetPeriod, settleBill} = body;
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))
+    throw new AppError('INVALID_INPUT', 'Invalid expense ID.');
+  const state = structuredClone(store.get());
+  if (body.ledger !== state.settings.createdAt)
+    throw new AppError('LEDGER_CHANGED','Ledger changed. Review this expense.',400);
+  const digest = createHash('sha256').update(JSON.stringify([amountPaise,description,date,categoryId,notes,periodPinned,budgetPeriod,settleBill])).digest('hex');
+  const previous = state.expenseReceipts?.[id];
+  if (previous) {
+    if (previous !== digest) throw new AppError('ID_REUSED', 'Expense ID already used for another purchase.',409);
+    return sendJson(res,200,{saved:id});
+  }
+  if (!isValidDate(date) || !Number.isSafeInteger(amountPaise) || typeof description !== 'string' ||
+      typeof categoryId !== 'string' || (notes != null && typeof notes !== 'string'))
+    throw new AppError('INVALID_INPUT','Check the expense details.');
+  const tx = addTransaction(state,{kind:'expense',direction:'out',amountPaise,description,date,categoryId,notes,
+    ...(periodPinned === true ? {budgetPeriod,periodPinned:true} : {})});
+  // A delayed unchecked bill must never reopen a bill settled on another device.
+  if (settleBill === true) settleFromTransaction(state,tx,{settleBill:true});
+  (state.expenseReceipts ??= {})[id] = digest;
+  await store.set(state);
+  return sendJson(res,200,{saved:id});
+}
+
 async function handleApi(req, res, url) {
   const pathname = url.pathname;
   const writing = req.method !== 'GET';
+  const sync = req.method === 'POST' && pathname === '/api/expenses/sync';
+  if (sync && (!access || !/^[a-f0-9]{64}$/.test(req.headers['x-expense-ticket'] || '')))
+    throw new AppError('UNAUTHORIZED','Expense authorization required.',401);
   const ingest = req.method === 'POST' && pathname === '/api/ingest';
   if (req.method === 'GET' && pathname === '/api/health') return sendJson(res, 200, {ok:true, time:new Date().toISOString()});
-  if (writing && !ingest) {
+  if (writing && !ingest && !sync) {
     const origin = req.headers.origin;
     const expectedOrigin = tunnel && req.headers.host === tunnel.host ? tunnel.origin :
       (remote ? 'https://' : 'http://') + req.headers.host;
@@ -498,7 +539,7 @@ async function handleApi(req, res, url) {
       throw new AppError('ORIGIN', 'Open Khaata directly to make changes.', 403);
     }
   }
-  if (access && !ingest) {
+  if (access && !ingest && !sync) {
     if (pathname === '/api/login' && req.method === 'POST') {
       access.login(req, res, (await readJson(req)).key);
       return sendJson(res, 200, {ok:true});
@@ -512,7 +553,13 @@ async function handleApi(req, res, url) {
   if (ingest && access && !req.headers['x-ingest-token'] && !req.headers.authorization) {
     throw new AppError('UNAUTHORIZED', 'Missing ingest token.', 401);
   }
-  const store = local ?? await openLedger(database, {writing, expected:req.headers['if-match'], ingest}, validateLedger);
+  const store = local ?? await openLedger(database, {writing, expected:req.headers['if-match'], ingest:ingest || sync}, validateLedger);
+  if (sync) {
+    const ticket = expenseTicket(store.get());
+    if (!ticket || !timingSafeEqual(Buffer.from(ticket),Buffer.from(req.headers['x-expense-ticket'])))
+      throw new AppError('UNAUTHORIZED','Reopen Khaata to authorize sync.',401);
+    return syncExpense(store,await readJson(req),res);
+  }
   const selectedPeriod = url.searchParams.get('period') || budgetPeriodOf(store.get());
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedPeriod)) throw new AppError('INVALID_PERIOD', 'Choose a valid month.');
   const reply = (extra = {}) => stateResponse(store, extra, selectedPeriod);
@@ -522,7 +569,8 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'GET' && pathname === '/api/state') {
-    return sendJson(res, 200, reply());
+    const mobile = req.headers['x-khaata-offline'] === '1';
+    return sendJson(res, 200, reply(mobile ? {expenseTicket:expenseTicket(store.get())} : {}));
   }
 
   if (req.method === 'GET' && pathname === '/api/export') {

@@ -4963,3 +4963,35 @@ details[open] > summary::after {
 .setup-sheet.sign-in {
   min-height: 100dvh;
 }
+
+@media (pointer: coarse), (hover: none) {
+  * { -webkit-tap-highlight-color: transparent; }
+  body, button, a, summary, label {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input, textarea, [contenteditable], code, .modal-body p {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+.bar > span { transform-origin: left center; }
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop { animation: shade-in 160ms ease-out; }
+  .modal, .setup-card { animation: panel-in 240ms cubic-bezier(.2,.8,.25,1); }
+  .nav-item[aria-current="page"] svg { animation: nav-in 240ms ease-out; }
+  .btn, .action-tile, .icon-pill, .nav-item { transition-property: transform, box-shadow, background-color, color, scale; transition-duration: 140ms; }
+  :is(.btn, .action-tile, .icon-pill, .nav-item):active:not(:disabled) { scale: .96; }
+  details[open] > :not(summary) { animation: shade-in 210ms ease-out; }
+}
+@keyframes shade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(18px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes nav-in {
+  0% { transform: scale(.85); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
